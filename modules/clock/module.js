@@ -7,7 +7,7 @@
   };
 
   const params = new URLSearchParams(window.location.search);
-  const requestedLocale = (params.get("lang") || navigator.language || "en").toLowerCase();
+  const requestedLocale = (params.get("lang") || document.documentElement.lang || navigator.language || "en").toLowerCase();
   const locale = requestedLocale.startsWith("es") ? "es" : "en";
   const strings = translations[locale];
   document.documentElement.lang = locale;

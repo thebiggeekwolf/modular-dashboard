@@ -73,3 +73,33 @@ h1, h2, p { margin-top: 0; }
 .module-frame { display: block; width: 100%; border: 0; background: transparent; }
 .clock-module-frame { height: 245px; margin-top: 18px; }
 @media (max-width: 700px) { .clock-module-frame { height: 240px; } }
+
+/* Module ZIP installer prototype */
+.module-manager { margin-top: 18px; }
+.module-manager-heading { max-width: 760px; }
+.module-manager h2 { margin: 0 0 8px; font-family: Georgia, "Times New Roman", serif; font-size: 28px; font-weight: 400; }
+.module-manager-intro { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.module-import-form { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-top: 24px; padding: 18px; border: 1px solid var(--line); border-radius: 6px; background: #15151380; }
+.module-file-label { display: grid; flex: 1 1 260px; gap: 9px; color: var(--muted); font-size: 12px; }
+.module-file-label input { width: 100%; max-width: 100%; color: var(--text); font-size: 12px; }
+.module-file-label input::file-selector-button { margin-right: 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-raised); color: var(--text); cursor: pointer; }
+.primary-button, .secondary-button { min-height: 38px; padding: 9px 13px; border: 1px solid var(--gold); border-radius: 4px; background: var(--gold); color: #171610; font-size: 12px; font-weight: 650; cursor: pointer; }
+.secondary-button { border-color: var(--line); background: transparent; color: var(--muted); }
+.primary-button:disabled { opacity: .55; cursor: wait; }
+.primary-button:focus-visible, .secondary-button:focus-visible, .module-file-label input:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+.module-install-status { min-height: 20px; margin: 13px 0 0; color: var(--muted); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+.module-list-heading { margin: 27px 0 12px; font-size: 13px; font-weight: 600; letter-spacing: .04em; }
+.installed-module-list { display: grid; gap: 12px; }
+.module-empty-state { margin: 0; padding: 18px; border: 1px dashed var(--line); border-radius: 5px; color: var(--muted); font-size: 12px; }
+.installed-module-card { min-width: 0; padding: 17px; border: 1px solid var(--line); border-radius: 5px; background: #15151380; }
+.installed-module-details h4 { margin: 0 0 5px; font-family: Georgia, "Times New Roman", serif; font-size: 19px; font-weight: 400; }
+.installed-module-meta { margin: 0 0 8px; color: var(--gold); font-size: 10px; overflow-wrap: anywhere; }
+.installed-module-description { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.installed-module-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.installed-module-frame-container { margin-top: 12px; }
+.installed-module-frame { display: block; width: 100%; min-height: 240px; border: 1px solid var(--line); border-radius: 4px; background: #1a1a17; }
+@media (max-width: 520px) {
+  .module-import-form { align-items: stretch; flex-direction: column; }
+  .module-import-form .primary-button { width: 100%; }
+  .installed-module-actions > button { flex: 1; }
+}

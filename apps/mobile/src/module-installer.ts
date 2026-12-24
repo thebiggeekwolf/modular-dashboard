@@ -1,0 +1,704 @@
+/**
+ * Prototype module ZIP installer and sandboxed launcher.
+ * Security-sensitive checks are repeated in the host; this is not a trust certificate.
+ */
+
+const HOST_VERSION = "0.1.0";
+const SUPPORTED_MODULE_API = "0.1";
+const MAX_ARCHIVE_BYTES = 30 * 1024 * 1024;
+const MAX_FILES = 500;
+const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 64 * 1024;
+const MAX_COMPRESSION_RATIO = 200;
+const DATABASE_NAME = "moddash-module-store";
+const DATABASE_VERSION = 1;
+const STORE_NAME = "installed-modules";
+
+const ALLOWED_PERMISSIONS = new Set([
+  "storage:module",
+  "notifications",
+  "media:read",
+  "network:limited",
+  "clipboard:read",
+  "clipboard:write"
+]);
+
+interface ModuleManifest {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  author: string;
+  entry: string;
+  minHostVersion: string;
+  moduleApiVersion: string;
+  permissions: string[];
+  defaultDimensions: { width: number; height: number; minWidth?: number; minHeight?: number };
+  locales: string[];
+}
+
+interface PackageFile {
+  path: string;
+  bytes: ArrayBuffer;
+}
+
+interface InstalledModule {
+  id: string;
+  manifest: ModuleManifest;
+  files: PackageFile[];
+  installedAt: number;
+}
+
+interface ZipEntry {
+  path: string;
+  isDirectory: boolean;
+  method: number;
+  flags: number;
+  crc32: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  localOffset: number;
+  externalAttributes: number;
+  madeBy: number;
+  nameBytes: Uint8Array;
+}
+
+class InstallError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InstallError";
+  }
+}
+
+function readU16(view: DataView, offset: number): number {
+  if (offset < 0 || offset + 2 > view.byteLength) throw new InstallError("Truncated ZIP archive.");
+  return view.getUint16(offset, true);
+}
+
+function readU32(view: DataView, offset: number): number {
+  if (offset < 0 || offset + 4 > view.byteLength) throw new InstallError("Truncated ZIP archive.");
+  return view.getUint32(offset, true);
+}
+
+function decodeUtf8(bytes: Uint8Array, description: string): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new InstallError(`${description} is not valid UTF-8.`);
+  }
+}
+
+function normalizeArchivePath(raw: string): string {
+  if (!raw || raw.includes("\0") || raw.includes("\\")) {
+    throw new InstallError(`Unsafe ZIP path: ${JSON.stringify(raw)}`);
+  }
+  if (raw.startsWith("/") || /^[A-Za-z]:/.test(raw)) {
+    throw new InstallError(`Absolute ZIP paths are not allowed: ${raw}`);
+  }
+  const value = raw.endsWith("/") ? raw.slice(0, -1) : raw;
+  const parts = value.split("/");
+  if (!value || parts.some((part) => !part || part === "." || part === "..")) {
+    throw new InstallError(`Non-canonical or traversing ZIP path: ${raw}`);
+  }
+  return parts.join("/");
+}
+
+function findEndOfCentralDirectory(bytes: Uint8Array, view: DataView): number {
+  const minimum = Math.max(0, bytes.length - 22 - 65535);
+  for (let offset = bytes.length - 22; offset >= minimum; offset--) {
+    if (readU32(view, offset) === 0x06054b50) {
+      const commentLength = readU16(view, offset + 20);
+      if (offset + 22 + commentLength === bytes.length) return offset;
+    }
+  }
+  throw new InstallError("ZIP end-of-central-directory record was not found.");
+}
+
+function parseCentralDirectory(bytes: Uint8Array): { entries: ZipEntry[]; centralOffset: number } {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const eocd = findEndOfCentralDirectory(bytes, view);
+  const diskNumber = readU16(view, eocd + 4);
+  const centralDisk = readU16(view, eocd + 6);
+  const entriesOnDisk = readU16(view, eocd + 8);
+  const totalEntries = readU16(view, eocd + 10);
+  const centralSize = readU32(view, eocd + 12);
+  const centralOffset = readU32(view, eocd + 16);
+
+  if (diskNumber !== 0 || centralDisk !== 0 || entriesOnDisk !== totalEntries) {
+    throw new InstallError("Multi-disk ZIP archives are not supported.");
+  }
+  if (totalEntries === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) {
+    throw new InstallError("ZIP64 archives are not supported by this prototype.");
+  }
+  if (totalEntries > MAX_FILES * 2 || centralOffset + centralSize > eocd) {
+    throw new InstallError("ZIP directory is outside permitted bounds or contains too many entries.");
+  }
+
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const entries: ZipEntry[] = [];
+  const exactNames = new Set<string>();
+  const foldedNames = new Set<string>();
+  let cursor = centralOffset;
+
+  for (let index = 0; index < totalEntries; index++) {
+    if (readU32(view, cursor) !== 0x02014b50) throw new InstallError("Malformed ZIP central directory.");
+    const madeBy = readU16(view, cursor + 4);
+    const flags = readU16(view, cursor + 8);
+    const method = readU16(view, cursor + 10);
+    const crc32 = readU32(view, cursor + 16);
+    const compressedSize = readU32(view, cursor + 20);
+    const uncompressedSize = readU32(view, cursor + 24);
+    const nameLength = readU16(view, cursor + 28);
+    const extraLength = readU16(view, cursor + 30);
+    const commentLength = readU16(view, cursor + 32);
+    const diskStart = readU16(view, cursor + 34);
+    const externalAttributes = readU32(view, cursor + 38);
+    const localOffset = readU32(view, cursor + 42);
+    const nameStart = cursor + 46;
+    const next = nameStart + nameLength + extraLength + commentLength;
+    if (next > centralOffset + centralSize || nameLength === 0) throw new InstallError("Truncated ZIP directory entry.");
+    if (diskStart !== 0) throw new InstallError("Split ZIP entries are not supported.");
+    if ((flags & 0x0001) !== 0 || (flags & 0x0040) !== 0 || (flags & 0x2000) !== 0) {
+      throw new InstallError("Encrypted ZIP entries are not allowed.");
+    }
+    if (method !== 0 && method !== 8) throw new InstallError(`Unsupported ZIP compression method: ${method}.`);
+    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
+      throw new InstallError("ZIP64 entries are not supported.");
+    }
+
+    const nameBytes = bytes.slice(nameStart, nameStart + nameLength);
+    let decodedName: string;
+    try {
+      decodedName = decoder.decode(nameBytes);
+    } catch {
+      throw new InstallError("ZIP filenames must be UTF-8.");
+    }
+    if ((flags & 0x0800) === 0 && /[^\x00-\x7f]/.test(decodedName)) {
+      throw new InstallError("Non-ASCII ZIP filenames must use the UTF-8 filename flag.");
+    }
+    const isDirectory = decodedName.endsWith("/");
+    const path = normalizeArchivePath(decodedName);
+    if (exactNames.has(path)) throw new InstallError(`Duplicate ZIP path: ${path}`);
+    if (foldedNames.has(path.toLocaleLowerCase("en-US"))) {
+      throw new InstallError(`Case-colliding ZIP path: ${path}`);
+    }
+    exactNames.add(path);
+    foldedNames.add(path.toLocaleLowerCase("en-US"));
+
+    const unixMode = (externalAttributes >>> 16) & 0xffff;
+    if ((madeBy >>> 8) === 3 && (unixMode & 0xf000) === 0xa000) {
+      throw new InstallError(`Symbolic links are not allowed: ${path}`);
+    }
+    if (!isDirectory) {
+      if (uncompressedSize > MAX_FILE_BYTES) throw new InstallError(`File exceeds 10 MiB: ${path}`);
+      if (compressedSize > 0 && uncompressedSize / compressedSize > MAX_COMPRESSION_RATIO) {
+        throw new InstallError(`Suspicious compression ratio: ${path}`);
+      }
+    }
+
+    entries.push({ path, isDirectory, method, flags, crc32, compressedSize, uncompressedSize, localOffset, externalAttributes, madeBy, nameBytes });
+    cursor = next;
+  }
+  if (cursor !== centralOffset + centralSize) throw new InstallError("ZIP central directory size does not match its entries.");
+  return { entries, centralOffset };
+}
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+async function inflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === "undefined") {
+    throw new InstallError("This browser does not support ZIP deflate decompression. Try a current Chromium-based browser or Android System WebView.");
+  }
+  try {
+    const safeBytes = new Uint8Array(bytes.byteLength);
+    safeBytes.set(bytes);
+
+    const stream = new Blob([safeBytes.buffer]).stream().pipeThrough(
+      new DecompressionStream("deflate-raw" as CompressionFormat)
+    );
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  } catch {
+    throw new InstallError("Could not decompress a ZIP entry. The archive may be damaged or use unsupported compression.");
+  }
+}
+
+async function readZipPackage(file: File): Promise<Map<string, Uint8Array>> {
+  if (file.size > MAX_ARCHIVE_BYTES) throw new InstallError("ZIP archive exceeds the 30 MiB upload limit.");
+  if (!file.name.toLowerCase().endsWith(".zip")) throw new InstallError("Choose a .zip module package.");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const { entries, centralOffset } = parseCentralDirectory(bytes);
+  const fileEntries = entries.filter((entry) => !entry.isDirectory);
+  if (fileEntries.length === 0 || fileEntries.length > MAX_FILES) {
+    throw new InstallError(`The package must contain between 1 and ${MAX_FILES} files.`);
+  }
+
+  const roots = new Set(entries.map((entry) => entry.path.split("/", 1)[0]));
+  if (roots.size !== 1) throw new InstallError("The ZIP must contain exactly one top-level module directory.");
+  const root = [...roots][0];
+  const output = new Map<string, Uint8Array>();
+  const ranges: Array<{ start: number; end: number; path: string }> = [];
+  let totalUncompressed = 0;
+
+  for (const entry of fileEntries) {
+    if (!entry.path.startsWith(`${root}/`)) throw new InstallError("Every package file must be inside the top-level module directory.");
+    const path = entry.path.slice(root.length + 1);
+    if (!path) throw new InstallError("Invalid empty file path in ZIP package.");
+    totalUncompressed += entry.uncompressedSize;
+    if (totalUncompressed > MAX_TOTAL_BYTES) throw new InstallError("Module exceeds the 25 MiB total uncompressed size limit.");
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const offset = entry.localOffset;
+    if (offset + 30 > centralOffset || readU32(view, offset) !== 0x04034b50) {
+      throw new InstallError(`Invalid local ZIP header: ${path}`);
+    }
+    const localFlags = readU16(view, offset + 6);
+    const localMethod = readU16(view, offset + 8);
+    const localNameLength = readU16(view, offset + 26);
+    const localExtraLength = readU16(view, offset + 28);
+    const localNameStart = offset + 30;
+    const dataStart = localNameStart + localNameLength + localExtraLength;
+    const dataEnd = dataStart + entry.compressedSize;
+    if (localFlags !== entry.flags || localMethod !== entry.method || localNameLength !== entry.nameBytes.length || dataEnd > centralOffset) {
+      throw new InstallError(`Local ZIP header does not match central directory: ${path}`);
+    }
+    const localName = bytes.subarray(localNameStart, localNameStart + localNameLength);
+    if (localName.some((value, index) => value !== entry.nameBytes[index])) {
+      throw new InstallError(`ZIP filename mismatch: ${path}`);
+    }
+    ranges.push({ start: offset, end: dataEnd, path });
+    const compressed = bytes.subarray(dataStart, dataEnd);
+    let content: Uint8Array;
+    if (entry.method === 0) content = compressed.slice();
+    else content = await inflateRaw(compressed);
+    if (content.length !== entry.uncompressedSize) throw new InstallError(`Uncompressed size mismatch: ${path}`);
+    if (crc32(content) !== entry.crc32) throw new InstallError(`CRC check failed: ${path}`);
+    output.set(path, content);
+  }
+
+  ranges.sort((a, b) => a.start - b.start);
+  for (let index = 1; index < ranges.length; index++) {
+    if (ranges[index].start < ranges[index - 1].end) {
+      throw new InstallError(`Overlapping ZIP entries: ${ranges[index - 1].path} and ${ranges[index].path}`);
+    }
+  }
+  if (!output.has("manifest.json")) throw new InstallError("manifest.json must be at the module directory root.");
+  return output;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validSemver(value: unknown): value is string {
+  return typeof value === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value);
+}
+
+function compareSemver(left: string, right: string): number {
+  const a = left.split(/[+-]/, 1)[0].split(".").map(Number);
+  const b = right.split(/[+-]/, 1)[0].split(".").map(Number);
+  for (let index = 0; index < 3; index++) {
+    if (a[index] !== b[index]) return a[index] > b[index] ? 1 : -1;
+  }
+  return 0;
+}
+
+function validateManifest(bytes: Uint8Array, files: Map<string, Uint8Array>): ModuleManifest {
+  if (bytes.length > MAX_MANIFEST_BYTES) throw new InstallError("manifest.json exceeds 64 KiB.");
+  let value: unknown;
+  try { value = JSON.parse(decodeUtf8(bytes, "manifest.json")); }
+  catch (error) {
+    if (error instanceof InstallError) throw error;
+    throw new InstallError("manifest.json is not valid JSON.");
+  }
+  if (!isRecord(value)) throw new InstallError("manifest.json must contain a JSON object.");
+
+  const required = ["schemaVersion", "id", "name", "description", "version", "author", "entry", "minHostVersion", "moduleApiVersion", "permissions", "defaultDimensions", "locales"];
+  const unknown = Object.keys(value).filter((key) => !required.includes(key));
+  const missing = required.filter((key) => !(key in value));
+  if (unknown.length) throw new InstallError(`Unknown manifest field(s): ${unknown.join(", ")}.`);
+  if (missing.length) throw new InstallError(`Missing manifest field(s): ${missing.join(", ")}.`);
+  if (value.schemaVersion !== 1) throw new InstallError("Unsupported manifest schemaVersion; this host supports version 1.");
+  if (typeof value.id !== "string" || value.id.length > 160 || !/^[a-z0-9]+(?:[.-][a-z0-9]+)+$/.test(value.id)) throw new InstallError("Module id must be a stable lowercase reverse-DNS-style identifier.");
+  for (const [key, max] of [["name", 80], ["description", 500], ["author", 160]] as const) {
+    if (typeof value[key] !== "string" || !(value[key] as string).trim() || (value[key] as string).length > max) {
+      throw new InstallError(`${key} must be a non-empty string of at most ${max} characters.`);
+    }
+  }
+  if (typeof value.author === "string" && /^(your name|your name or organization|todo|change me)$/i.test(value.author.trim())) {
+    throw new InstallError("The author field still contains a template placeholder.");
+  }
+  if (!validSemver(value.version) || !validSemver(value.minHostVersion)) throw new InstallError("version and minHostVersion must use semantic versioning.");
+  if (compareSemver(value.minHostVersion, HOST_VERSION) > 0) throw new InstallError(`This module requires host ${value.minHostVersion} or newer; this host is ${HOST_VERSION}.`);
+  if (value.moduleApiVersion !== SUPPORTED_MODULE_API) throw new InstallError(`Unsupported module API ${String(value.moduleApiVersion)}; this host supports ${SUPPORTED_MODULE_API}.`);
+  if (typeof value.entry !== "string" || !/^[A-Za-z0-9._/-]+\.html$/.test(value.entry) || value.entry.startsWith("/") || value.entry.split("/").some((part) => !part || part === "." || part === "..")) {
+    throw new InstallError("entry must be a safe relative path ending in .html.");
+  }
+  if (!files.has(value.entry)) throw new InstallError(`Entry HTML file not found: ${value.entry}`);
+  if (!Array.isArray(value.permissions) || value.permissions.some((permission) => typeof permission !== "string")) throw new InstallError("permissions must be an array of strings.");
+  if (new Set(value.permissions).size !== value.permissions.length) throw new InstallError("permissions contains duplicate values.");
+  const unsupported = value.permissions.filter((permission) => !ALLOWED_PERMISSIONS.has(permission));
+  if (unsupported.length) throw new InstallError(`Unsupported permission(s): ${unsupported.join(", ")}.`);
+  if (value.permissions.length > 0) {
+    throw new InstallError("This host prototype cannot grant module permissions yet. For now, only modules declaring permissions: [] can be installed.");
+  }
+  if (!isRecord(value.defaultDimensions)) throw new InstallError("defaultDimensions must be an object.");
+  const dims = value.defaultDimensions;
+  if (Object.keys(dims).some((key) => !["width", "height", "minWidth", "minHeight"].includes(key))) throw new InstallError("defaultDimensions contains unsupported fields.");
+  for (const [key, min] of [["width", 160], ["height", 120], ["minWidth", 160], ["minHeight", 120]] as const) {
+    const number = dims[key];
+    if (key in dims && (!Number.isInteger(number) || (number as number) < min || (number as number) > 4096)) throw new InstallError(`defaultDimensions.${key} must be an integer from ${min} to 4096.`);
+    if ((key === "width" || key === "height") && !(key in dims)) throw new InstallError(`defaultDimensions.${key} is required.`);
+  }
+  if (typeof dims.width === "number" && typeof dims.minWidth === "number" && dims.minWidth > dims.width) throw new InstallError("minWidth cannot exceed width.");
+  if (typeof dims.height === "number" && typeof dims.minHeight === "number" && dims.minHeight > dims.height) throw new InstallError("minHeight cannot exceed height.");
+  if (!Array.isArray(value.locales) || value.locales.length === 0 || value.locales.some((locale) => typeof locale !== "string" || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(locale))) {
+    throw new InstallError("locales must be a non-empty array of BCP 47-style locale tags.");
+  }
+  if (new Set(value.locales).size !== value.locales.length) throw new InstallError("locales contains duplicate values.");
+  return value as unknown as ModuleManifest;
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME, { keyPath: "id" });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("Could not open module storage."));
+  });
+}
+
+async function listInstalled(): Promise<InstalledModule[]> {
+  const db = await openDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).getAll();
+      request.onsuccess = () => resolve((request.result as InstalledModule[]).sort((a, b) => a.manifest.name.localeCompare(b.manifest.name)));
+      request.onerror = () => reject(request.error ?? new Error("Could not read installed modules."));
+    });
+  } finally { db.close(); }
+}
+
+async function saveInstalled(modulePackage: InstalledModule): Promise<void> {
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(STORE_NAME, "readwrite");
+      transaction.objectStore(STORE_NAME).put(modulePackage);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error ?? new Error("Could not save module."));
+      transaction.onabort = () => reject(transaction.error ?? new Error("Module storage transaction was aborted."));
+    });
+  } finally { db.close(); }
+}
+
+async function removeInstalled(id: string): Promise<void> {
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(STORE_NAME, "readwrite");
+      transaction.objectStore(STORE_NAME).delete(id);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error ?? new Error("Could not remove module."));
+      transaction.onabort = () => reject(transaction.error ?? new Error("Module removal was aborted."));
+    });
+  } finally { db.close(); }
+}
+
+function bytesToDataUrl(bytes: Uint8Array, path: string): string {
+  const mimeTypes: Record<string, string> = {
+    html: "text/html", css: "text/css", js: "text/javascript", mjs: "text/javascript",
+    json: "application/json", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+    gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", avif: "image/avif",
+    woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf",
+    mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", mp4: "video/mp4", webm: "video/webm"
+  };
+  const extension = path.split(".").pop()?.toLowerCase() ?? "";
+  const mime = mimeTypes[extension] ?? "application/octet-stream";
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
+function resolveLocalPath(reference: string, basePath: string): string {
+  const trimmed = reference.trim();
+  if (!trimmed || trimmed.startsWith("#")) return trimmed;
+  if (/^(?:data:image\/|data:font\/)/i.test(trimmed)) return trimmed;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("//") || trimmed.startsWith("/")) {
+    throw new InstallError(`External or absolute resource references are blocked: ${trimmed}`);
+  }
+  const clean = trimmed.split(/[?#]/, 1)[0];
+  const parent = basePath.includes("/") ? basePath.slice(0, basePath.lastIndexOf("/")) : "";
+  const stack = parent ? parent.split("/") : [];
+  for (const part of clean.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!stack.length) throw new InstallError(`Resource path escapes the module package: ${reference}`);
+      stack.pop();
+    } else {
+      stack.push(part);
+    }
+  }
+  return stack.join("/");
+}
+
+function rewriteCss(css: string, basePath: string, files: Map<string, Uint8Array>): string {
+  if (/@import\b/i.test(css)) throw new InstallError("CSS @import is disabled in the module sandbox.");
+  return css.replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (_match, _quote: string, rawUrl: string) => {
+    const url = String(rawUrl).trim();
+    if (!url || url.startsWith("#")) return "url("
+      + JSON.stringify(url) + ")";
+    if (/^data:(?:image\/|font\/)/i.test(url)) return `url(${JSON.stringify(url)})`;
+    const path = resolveLocalPath(url, basePath);
+    const bytes = files.get(path);
+    if (!bytes) throw new InstallError(`CSS resource not found: ${path}`);
+    return `url(${JSON.stringify(bytesToDataUrl(bytes, path))})`;
+  });
+}
+
+function buildSandboxDocument(modulePackage: InstalledModule, locale: string): string {
+  const files = new Map(modulePackage.files.map((file) => [file.path, new Uint8Array(file.bytes)]));
+  const entryBytes = files.get(modulePackage.manifest.entry);
+  if (!entryBytes) throw new InstallError("Installed module entry file is missing.");
+  const entryHtml = decodeUtf8(entryBytes, "Entry HTML");
+  const parsed = new DOMParser().parseFromString(entryHtml, "text/html");
+  if (parsed.querySelector("parsererror")) throw new InstallError("Module entry HTML could not be parsed.");
+
+  parsed.querySelectorAll("base, iframe, frame, frameset, object, embed, portal, meta[http-equiv]").forEach((node) => node.remove());
+  parsed.querySelectorAll("link").forEach((link) => {
+    const rel = (link.getAttribute("rel") ?? "").toLowerCase().split(/\s+/);
+    if (rel.includes("stylesheet")) {
+      const href = link.getAttribute("href");
+      if (!href) { link.remove(); return; }
+      const path = resolveLocalPath(href, modulePackage.manifest.entry);
+      const cssBytes = files.get(path);
+      if (!cssBytes) throw new InstallError(`Stylesheet not found: ${path}`);
+      const style = parsed.createElement("style");
+      style.textContent = rewriteCss(decodeUtf8(cssBytes, path), path, files);
+      link.replaceWith(style);
+    } else {
+      link.remove();
+    }
+  });
+
+  parsed.querySelectorAll("script").forEach((script) => {
+    if (script.type && script.type !== "text/javascript" && script.type !== "application/javascript") {
+      throw new InstallError(`Script type '${script.type}' is not supported by this prototype.`);
+    }
+    const src = script.getAttribute("src");
+    if (src) {
+      const path = resolveLocalPath(src, modulePackage.manifest.entry);
+      const scriptBytes = files.get(path);
+      if (!scriptBytes) throw new InstallError(`Script file not found: ${path}`);
+      script.textContent = decodeUtf8(scriptBytes, path);
+      script.removeAttribute("src");
+    }
+    script.removeAttribute("defer");
+    script.removeAttribute("async");
+    script.removeAttribute("integrity");
+    script.removeAttribute("crossorigin");
+  });
+
+  const assetAttributes = ["src", "poster", "href", "xlink:href"];
+  parsed.querySelectorAll("img, source, audio, video, track, image, use").forEach((element) => {
+    for (const attribute of assetAttributes) {
+      const value = element.getAttribute(attribute);
+      if (!value || (attribute === "href" && value.startsWith("#"))) continue;
+      try {
+        const path = resolveLocalPath(value, modulePackage.manifest.entry);
+        const asset = files.get(path);
+        if (!asset) throw new InstallError(`Resource not found: ${path}`);
+        element.setAttribute(attribute, bytesToDataUrl(asset, path));
+      } catch {
+        element.removeAttribute(attribute);
+      }
+    }
+  });
+  parsed.querySelectorAll("[style]").forEach((element) => {
+    const style = element.getAttribute("style");
+    if (style) element.setAttribute("style", rewriteCss(style, modulePackage.manifest.entry, files));
+  });
+  parsed.querySelectorAll("[srcset], [imagesrcset]").forEach((element) => {
+    element.removeAttribute("srcset");
+    element.removeAttribute("imagesrcset");
+  });
+  parsed.querySelectorAll("a[href]").forEach((anchor) => {
+    const href = anchor.getAttribute("href") ?? "";
+    if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//") || href.startsWith("/")) {
+      anchor.removeAttribute("href");
+      anchor.removeAttribute("target");
+    }
+  });
+  parsed.querySelectorAll("*").forEach((element) => {
+    for (const attribute of [...element.attributes]) {
+      if (/^on/i.test(attribute.name)) element.removeAttribute(attribute.name);
+    }
+  });
+
+  parsed.documentElement.lang = locale;
+  parsed.title = `${modulePackage.manifest.name} — Modular Dashboard`;
+  const csp = parsed.createElement("meta");
+  csp.setAttribute("http-equiv", "Content-Security-Policy");
+  csp.setAttribute("content", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'; manifest-src 'none'");
+  parsed.head.prepend(csp);
+  return `<!doctype html>\n${parsed.documentElement.outerHTML}`;
+}
+
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+export async function initModuleInstaller(locale: string): Promise<void> {
+  const root = document.querySelector<HTMLElement>("#module-installer");
+  if (!root) return;
+  root.replaceChildren();
+
+  const heading = element("div", "module-manager-heading");
+  const headingCopy = element("div");
+  headingCopy.append(element("p", "eyebrow", locale === "es" ? "MÓDULOS / PROTOTIPO" : "MODULES / PROTOTYPE"));
+  const managerTitle = element("h2", "", locale === "es" ? "Instalar módulos" : "Install modules");
+  managerTitle.id = "module-manager-title";
+  headingCopy.append(managerTitle);
+  headingCopy.append(element("p", "module-manager-intro", locale === "es"
+    ? "Importa un paquete ZIP validado y ejecútalo en un marco aislado. Los módulos se guardan en este navegador."
+    : "Import a validated ZIP package and run it in an isolated frame. Modules are stored in this browser."));
+  heading.append(headingCopy);
+  root.append(heading);
+
+  const form = element("form", "module-import-form");
+  form.noValidate = true;
+  const fileLabel = element("label", "module-file-label", locale === "es" ? "Paquete de módulo (.zip)" : "Module package (.zip)");
+  const fileInput = element("input");
+  fileInput.type = "file";
+  fileInput.accept = ".zip,application/zip";
+  fileInput.required = true;
+  fileInput.id = "module-zip-input";
+  fileLabel.append(fileInput);
+  const installButton = element("button", "primary-button", locale === "es" ? "Validar e instalar" : "Validate and install");
+  installButton.type = "submit";
+  form.append(fileLabel, installButton);
+  root.append(form);
+
+  const status = element("p", "module-install-status", locale === "es"
+    ? "Solo se aceptan módulos sin permisos solicitados. La instalación no certifica que el código sea confiable."
+    : "Only modules requesting no permissions are accepted. Installation does not certify that code is trustworthy.");
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  root.append(status);
+  const listHeading = element("h3", "module-list-heading", locale === "es" ? "Módulos instalados" : "Installed modules");
+  root.append(listHeading);
+  const list = element("div", "installed-module-list");
+  root.append(list);
+
+  const renderList = async (): Promise<void> => {
+    list.replaceChildren();
+    let modules: InstalledModule[];
+    try { modules = await listInstalled(); }
+    catch {
+      list.append(element("p", "module-empty-state", locale === "es" ? "No se pudo acceder al almacenamiento local." : "Could not access local module storage."));
+      return;
+    }
+    if (modules.length === 0) {
+      list.append(element("p", "module-empty-state", locale === "es" ? "Aún no has instalado módulos." : "No modules installed yet."));
+      return;
+    }
+    for (const installed of modules) {
+      const card = element("article", "installed-module-card");
+      const details = element("div", "installed-module-details");
+      details.append(element("h4", "", installed.manifest.name));
+      details.append(element("p", "installed-module-meta", `v${installed.manifest.version} · ${installed.manifest.id}`));
+      details.append(element("p", "installed-module-description", installed.manifest.description));
+      const actions = element("div", "installed-module-actions");
+      const launch = element("button", "primary-button", locale === "es" ? "Ejecutar" : "Launch");
+      launch.type = "button";
+      const remove = element("button", "secondary-button", locale === "es" ? "Desinstalar" : "Uninstall");
+      remove.type = "button";
+      const frameContainer = element("div", "installed-module-frame-container");
+      launch.addEventListener("click", () => {
+        frameContainer.replaceChildren();
+        const frame = element("iframe", "installed-module-frame");
+        frame.title = `${installed.manifest.name} module`;
+        frame.setAttribute("sandbox", "allow-scripts");
+        frame.setAttribute("referrerpolicy", "no-referrer");
+        frame.setAttribute("loading", "lazy");
+        try {
+          frame.srcdoc = buildSandboxDocument(installed, locale);
+          frameContainer.append(frame);
+          status.textContent = locale === "es" ? `Ejecutando ${installed.manifest.name} en un marco aislado.` : `Running ${installed.manifest.name} in an isolated frame.`;
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : String(error);
+        }
+      });
+      remove.addEventListener("click", async () => {
+        if (!window.confirm(locale === "es" ? `¿Desinstalar ${installed.manifest.name}?` : `Uninstall ${installed.manifest.name}?`)) return;
+        try {
+          await removeInstalled(installed.id);
+          status.textContent = locale === "es" ? "Módulo desinstalado." : "Module uninstalled.";
+          await renderList();
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : String(error);
+        }
+      });
+      actions.append(launch, remove);
+      card.append(details, actions, frameContainer);
+      list.append(card);
+    }
+  };
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const file = fileInput.files?.[0];
+    if (!file) {
+      status.textContent = locale === "es" ? "Selecciona un archivo ZIP primero." : "Choose a ZIP file first.";
+      return;
+    }
+    installButton.disabled = true;
+    status.textContent = locale === "es" ? "Analizando el paquete…" : "Inspecting package…";
+    try {
+      const files = await readZipPackage(file);
+      const manifestBytes = files.get("manifest.json");
+      if (!manifestBytes) throw new InstallError("manifest.json must be at the module root.");
+      const manifest = validateManifest(manifestBytes, files);
+      const packageFiles: PackageFile[] = [...files.entries()].map(([path, content]) => ({
+        path,
+        bytes: content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength) as ArrayBuffer
+      }));
+      const installed: InstalledModule = { id: manifest.id, manifest, files: packageFiles, installedAt: Date.now() };
+      const previous = (await listInstalled()).find((item) => item.id === manifest.id);
+      if (previous && !window.confirm(locale === "es"
+        ? `Ya existe ${manifest.id}. ¿Reemplazar la versión ${previous.manifest.version} por ${manifest.version}?`
+        : `${manifest.id} is already installed. Replace ${previous.manifest.version} with ${manifest.version}?`)) {
+        status.textContent = locale === "es" ? "Instalación cancelada." : "Installation cancelled.";
+        return;
+      }
+      await saveInstalled(installed);
+      status.textContent = locale === "es"
+        ? `Instalado: ${manifest.name} v${manifest.version}. Pulsa «Ejecutar» para abrirlo. No se ejecutó código durante la validación.`
+        : `Installed: ${manifest.name} v${manifest.version}. Select Launch to open it. No code was executed during validation.`;
+      fileInput.value = "";
+      await renderList();
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      installButton.disabled = false;
+    }
+  });
+
+  await renderList();
+}

@@ -1,5 +1,6 @@
 import "./style.css";
 import { defaultLocale, normalizeLocale, translate, type Locale } from "@moddash/localization";
+import { initModuleInstaller } from "./module-installer";
 
 const STORAGE_KEY = "moddash-language";
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -84,7 +85,9 @@ function render(): void {
         </article>
       </section>
 
-      <footer class="footer"><span>${translate("app.footer", locale)}</span><span>v0.1.0 · FOUNDATION</span></footer>
+      <section id="module-installer" class="module-manager widget" aria-labelledby="module-manager-title"></section>
+
+      <footer class="footer"><span>${translate("app.footer", locale)}</span><span>v0.1.0 · MODULE INSTALLER PROTOTYPE</span></footer>
     </main>
   `;
 
@@ -94,6 +97,8 @@ function render(): void {
     try { localStorage.setItem(STORAGE_KEY, locale); } catch { /* Session-only fallback. */ }
     render();
   });
+
+  void initModuleInstaller(locale);
 }
 
 render();
