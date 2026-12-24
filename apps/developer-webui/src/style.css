@@ -1,0 +1,24 @@
+:root { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #eeeade; background: #151513; font-synthesis: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; --gold: #c4a66a; --muted: #aaa495; --line: #3b392f; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; background: radial-gradient(ellipse at 60% -20%, #333024, transparent 55%), #151513; }
+a { color: inherit; }
+.page { width: min(1120px, calc(100% - 48px)); margin: 0 auto; }
+.nav { height: 76px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
+.wordmark { font-size: 12px; font-weight: 750; letter-spacing: .12em; text-decoration: none; }
+.wordmark span { color: var(--gold); }
+.tag, .eyebrow, .number, .state { font-size: 10px; letter-spacing: .14em; }
+.tag { color: var(--muted); }
+.hero { padding: 86px 0 74px; max-width: 730px; }
+.eyebrow { color: var(--gold); font-weight: 700; }
+h1 { margin: 22px 0; font-family: Georgia, "Times New Roman", serif; font-size: clamp(48px, 8vw, 88px); font-weight: 400; line-height: .99; letter-spacing: -.055em; }
+h1 em { color: var(--gold); font-weight: 400; }
+.intro { max-width: 570px; color: var(--muted); font-size: 15px; line-height: 1.8; }
+.link { display: inline-flex; gap: 18px; align-items: center; margin-top: 18px; padding-bottom: 7px; border-bottom: 1px solid var(--gold); color: var(--gold); font-size: 12px; text-decoration: none; }
+.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.card { min-height: 255px; padding: 24px; border: 1px solid var(--line); border-radius: 5px; background: linear-gradient(150deg, #22221d, #1a1a17); }
+.number { color: var(--gold); }
+h2 { margin: 28px 0 12px; font-family: Georgia, "Times New Roman", serif; font-size: 25px; font-weight: 400; }
+.card p:not(.number) { color: var(--muted); font-size: 12px; line-height: 1.8; }
+.state { display: inline-block; margin-top: 12px; color: #8f8a7c; font-size: 9px; }
+footer { display: flex; justify-content: space-between; gap: 24px; padding: 30px 0; margin-top: 28px; border-top: 1px solid var(--line); color: #817b6d; font-size: 10px; }
+@media (max-width: 720px) { .page { width: calc(100% - 32px); } .nav { height: 66px; } .tag { max-width: 130px; text-align: right; line-height: 1.5; } .hero { padding: 65px 0 52px; } .cards { grid-template-columns: 1fr; } .card { min-height: auto; } footer { flex-direction: column; gap: 10px; } }

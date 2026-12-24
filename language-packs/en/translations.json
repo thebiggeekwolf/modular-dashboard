@@ -1,0 +1,13 @@
+{
+  "app.name": "Modular Dashboard",
+  "app.tagline": "Your space. Your tools.",
+  "app.status": "Early prototype",
+  "app.language": "Language",
+  "app.clock.title": "Clock",
+  "app.clock.description": "Local time and date",
+  "app.clock.localTime": "Local time",
+  "app.clock.today": "Today",
+  "app.about.title": "Built to be modular",
+  "app.about.body": "This early shell runs locally. Module installation, permissions and window management are still under development.",
+  "app.footer": "Offline-first · Open source · Built for modules"
+}

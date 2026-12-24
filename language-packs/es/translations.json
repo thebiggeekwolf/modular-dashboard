@@ -1,0 +1,13 @@
+{
+  "app.name": "Panel Modular",
+  "app.tagline": "Tu espacio. Tus herramientas.",
+  "app.status": "Prototipo inicial",
+  "app.language": "Idioma",
+  "app.clock.title": "Reloj",
+  "app.clock.description": "Hora y fecha locales",
+  "app.clock.localTime": "Hora local",
+  "app.clock.today": "Hoy",
+  "app.about.title": "Diseñado para ser modular",
+  "app.about.body": "Esta versión inicial funciona localmente. La instalación de módulos, los permisos y la gestión de ventanas siguen en desarrollo.",
+  "app.footer": "Primero sin conexión · Código abierto · Diseñado para módulos"
+}

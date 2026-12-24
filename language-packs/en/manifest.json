@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "org.modulardashboard.language.en",
+  "locale": "en",
+  "name": "English",
+  "version": "0.1.0",
+  "format": "moddash-language-pack-v1",
+  "dataOnly": true
+}

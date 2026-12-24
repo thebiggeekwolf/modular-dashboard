@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "org.modulardashboard.clock",
+  "name": "Clock",
+  "description": "Displays the device's local time and date.",
+  "version": "0.1.0",
+  "author": "Modular Dashboard contributors",
+  "entry": "index.html",
+  "minHostVersion": "0.1.0",
+  "moduleApiVersion": "0.1",
+  "permissions": [],
+  "defaultDimensions": {
+    "width": 360,
+    "height": 280,
+    "minWidth": 260,
+    "minHeight": 200
+  },
+  "locales": ["en", "es"]
+}

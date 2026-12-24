@@ -1,0 +1,26 @@
+{
+  "name": "modular-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An offline-first, modular dashboard for mobile devices.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace @moddash/mobile",
+    "dev:webui": "npm run dev --workspace @moddash/developer-webui",
+    "build": "npm run build --workspace @moddash/module-api && npm run build --workspace @moddash/localization && npm run build --workspace @moddash/mobile && npm run build --workspace @moddash/developer-webui",
+    "build:mobile": "npm run build --workspace @moddash/mobile",
+    "build:webui": "npm run build --workspace @moddash/developer-webui",
+    "typecheck": "npm run typecheck --workspace @moddash/module-api && npm run typecheck --workspace @moddash/localization && npm run typecheck --workspace @moddash/mobile && npm run typecheck --workspace @moddash/developer-webui",
+    "android:add": "npm run build:mobile && npm run cap:add:android --workspace @moddash/mobile",
+    "android:sync": "npm run build:mobile && npm run cap:sync --workspace @moddash/mobile",
+    "android:open": "npm run cap:open:android --workspace @moddash/mobile"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

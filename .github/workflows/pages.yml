@@ -1,0 +1,19 @@
+# Cloudflare Pages is configured in the Cloudflare dashboard.
+# Use repository root as the build root and `npm run build:webui` as build command.
+# This workflow intentionally does not deploy with a token or store Cloudflare secrets.
+name: Pages build check
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  build-portal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:webui
