@@ -68,3 +68,8 @@ h1, h2, p { margin-top: 0; }
   .about-widget { animation-delay: .08s; }
   @keyframes rise-in { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
 }
+
+/* Module frames are sandboxed prototypes. Do not add allow-same-origin. */
+.module-frame { display: block; width: 100%; border: 0; background: transparent; }
+.clock-module-frame { height: 245px; margin-top: 18px; }
+@media (max-width: 700px) { .clock-module-frame { height: 240px; } }

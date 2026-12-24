@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Clock module</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="clock-module" aria-label="Clock module">
+      <p class="clock-label" id="clock-label">LOCAL TIME</p>
+      <time class="clock-time" id="clock-time" aria-live="off">--:--</time>
+      <p class="clock-date" id="clock-date">—</p>
+      <div class="rule"></div>
+      <p class="clock-footnote"><span id="today-label">Today</span><span id="clock-short-date"></span></p>
+    </main>
+    <script src="./module.js" defer></script>
+  </body>
+</html>

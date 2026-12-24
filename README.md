@@ -2,7 +2,7 @@
 
 An offline-first, open-source dashboard host for mobile devices. The long-term goal is to let people arrange small, portable modules—such as clocks, galleries, notes and custom tools—inside a dashboard with clear permission and isolation boundaries.
 
-**Status:** early scaffold. The current demo includes a responsive dashboard shell, a clock tile and English/Spanish UI strings. The module runtime, drag/resize window manager, package installer, photo gallery, local upload service, ads and billing are not implemented yet.
+**Status:** early scaffold. The current demo includes a responsive dashboard shell, an independently loaded clock prototype in a sandboxed iframe, and English/Spanish UI strings. The production module runtime, drag/resize window manager, package installer, photo gallery, local upload service, ads and billing are not implemented yet.
 
 ## Principles
 

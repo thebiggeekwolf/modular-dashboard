@@ -16,10 +16,8 @@ function loadLocale(): Locale {
 }
 
 let locale: Locale = loadLocale();
-let clockInterval: number | undefined;
 
 function render(): void {
-  if (clockInterval !== undefined) window.clearInterval(clockInterval);
 
   app!.innerHTML = `
     <main class="dashboard-shell">
@@ -59,11 +57,14 @@ function render(): void {
             </div>
             <span class="widget-symbol" aria-hidden="true">◷</span>
           </div>
-          <p class="clock-label">${translate("app.clock.localTime", locale)}</p>
-          <time class="clock-time" id="clock-time">--:--</time>
-          <p class="clock-date" id="clock-date">—</p>
-          <div class="widget-rule"></div>
-          <p class="widget-footnote">${translate("app.clock.today", locale)} <span id="clock-short-date"></span></p>
+          <iframe
+            class="module-frame clock-module-frame"
+            src="/modules/clock/index.html?lang=${locale}"
+            title="${translate("app.clock.title", locale)} module"
+            sandbox="allow-scripts"
+            loading="eager"
+            referrerpolicy="no-referrer"
+          ></iframe>
         </article>
 
         <article class="widget about-widget" aria-labelledby="about-title">
@@ -79,7 +80,7 @@ function render(): void {
             <div class="feature-row"><span class="feature-number">02</span><span>Permission-aware modules</span><span class="feature-state planned">PLANNED</span></div>
             <div class="feature-row"><span class="feature-number">03</span><span>Portable module packages</span><span class="feature-state planned">PLANNED</span></div>
           </div>
-          <p class="about-note">The clock is a demonstration widget, not yet a separately sandboxed module.</p>
+          <p class="about-note">The clock runs as a separately loaded sandboxed iframe prototype; package installation and the full module API are still planned.</p>
         </article>
       </section>
 
@@ -93,21 +94,6 @@ function render(): void {
     try { localStorage.setItem(STORAGE_KEY, locale); } catch { /* Session-only fallback. */ }
     render();
   });
-  updateClock();
-  clockInterval = window.setInterval(updateClock, 1000);
-}
-
-function updateClock(): void {
-  const now = new Date();
-  const time = document.querySelector<HTMLTimeElement>("#clock-time");
-  const date = document.querySelector<HTMLParagraphElement>("#clock-date");
-  const shortDate = document.querySelector<HTMLSpanElement>("#clock-short-date");
-  if (time) {
-    time.dateTime = now.toISOString();
-    time.textContent = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hour12: false }).format(now);
-  }
-  if (date) date.textContent = new Intl.DateTimeFormat(locale, { weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(now);
-  if (shortDate) shortDate.textContent = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(now);
 }
 
 render();
