@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "org.example.my-module",
+  "name": "My Module",
+  "description": "A short description of what this module does.",
+  "version": "0.1.0",
+  "author": "Your Name or Organization",
+  "entry": "index.html",
+  "minHostVersion": "0.1.0",
+  "moduleApiVersion": "0.1",
+  "permissions": [],
+  "defaultDimensions": {
+    "width": 320,
+    "height": 240,
+    "minWidth": 240,
+    "minHeight": 180
+  },
+  "locales": ["en", "es"]
+}
