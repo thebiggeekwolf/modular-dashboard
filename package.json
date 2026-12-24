@@ -18,7 +18,9 @@
     "typecheck": "npm run typecheck --workspace @moddash/module-api && npm run typecheck --workspace @moddash/localization && npm run typecheck --workspace @moddash/mobile && npm run typecheck --workspace @moddash/developer-webui",
     "android:add": "npm run build:mobile && npm run cap:add:android --workspace @moddash/mobile",
     "android:sync": "npm run build:mobile && npm run cap:sync --workspace @moddash/mobile",
-    "android:open": "npm run cap:open:android --workspace @moddash/mobile"
+    "android:open": "npm run cap:open:android --workspace @moddash/mobile",
+    "validate:module": "python3 tools/validate-module.py",
+    "test:validator": "python3 -m unittest discover -s tests -p \"test_*.py\""
   },
   "engines": {
     "node": ">=20.19.0"

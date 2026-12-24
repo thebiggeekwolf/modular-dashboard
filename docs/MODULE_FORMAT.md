@@ -1,23 +1,55 @@
 # Module package format (draft v0.1)
 
-A module is a ZIP archive with exactly one top-level directory. The directory contains `manifest.json`, the HTML entry point and all local resources. See [MODULE_AUTHORING_GUIDE.md](./MODULE_AUTHORING_GUIDE.md), [module-manifest.schema.json](./module-manifest.schema.json), and [`modules/template`](../modules/template/).
+A module is a ZIP archive with exactly one top-level directory. The directory contains `manifest.json` and the entry HTML document. Example:
 
-## Manifest
+```text
+my-clock/
+  manifest.json
+  index.html
+  module.js
+  style.css
+  assets/
+  README.md
+```
 
-Draft schema version 1. Required fields are `schemaVersion`, `id`, `name`, `description`, `version`, `author`, `entry`, `minHostVersion`, `moduleApiVersion`, `permissions`, `defaultDimensions` and `locales`. The JSON Schema in `module-manifest.schema.json` defines their current shape.
+The current draft manifest schema is in [`module-manifest.schema.json`](./module-manifest.schema.json). The executable preflight validator is [`tools/validate-module.py`](../tools/validate-module.py).
 
-## Current execution model
+## Validate a module
 
-The current prototype loads a module's local HTML entry point inside a sandboxed iframe. The module owns its document and styles. It must not access the parent DOM or rely on undocumented host messaging. The public lifecycle and TypeScript API remain drafts and are not a substitute for the current standalone HTML contract.
+Requires Python 3.10+ and no third-party Python packages:
 
-## Security requirements for a future installer
+```bash
+npm run validate:module -- modules/clock
+npm run validate:module -- /path/to/my-module.zip
+npm run test:validator
+```
 
-- Canonicalize every ZIP path and reject absolute paths, `..` traversal, symlinks and paths escaping the destination.
-- Enforce compressed/uncompressed archive limits, per-file limits and file-count limits.
-- Reject duplicate paths, malformed UTF-8/JSON, unsupported schema/API versions, invalid manifests and unknown permissions.
-- Validate all permission declarations against an allowlist and request user approval before granting supported capabilities.
-- Never execute code during download or validation.
-- Keep installed packages in app-managed storage; do not trust a manifest's claimed identity or integrity metadata without verification.
-- Do not treat a module's own signature/hash claim as proof of trust unless verified against an independently trusted key or release source.
+The validator does not extract ZIPs or execute module code. It checks the manifest, entry file, archive paths, duplicate names, symlinks, permissions and size limits. A passing result is not a security certification and does not replace host-side enforcement.
 
-This document is a draft, not a claim that a ZIP installer, full sandbox, permission system, signing mechanism or host messaging API has already been implemented.
+## Manifest requirements
+
+Required fields:
+
+- `schemaVersion`: currently integer `1`.
+- `id`: stable lowercase reverse-DNS-like ID, such as `org.example.clock`.
+- `name`, `description`, `author`.
+- `version` and `minHostVersion`: semantic versions.
+- `entry`: safe relative path to an HTML file inside the package.
+- `moduleApiVersion`: `MAJOR.MINOR` API version.
+- `permissions`: unique list of supported permission identifiers.
+- `defaultDimensions`: integer width/height and optional minimum dimensions.
+- `locales`: non-empty list of BCP 47-style locale tags, such as `en` and `es-MX`.
+
+Schema v1 rejects unknown fields. Additions that change this contract require a new schema version or an explicitly backward-compatible specification update.
+
+## Security requirements for the host installer
+
+- Canonicalize every path and reject absolute paths, `..` traversal, backslashes, symlinks and paths escaping the destination.
+- Enforce compressed and uncompressed size limits, file-count limits and per-file limits before extraction.
+- Reject duplicate paths, case-colliding paths, invalid UTF-8/JSON, unsupported API versions and unknown manifest fields.
+- Validate permissions against the host's allowlist and obtain user consent where required.
+- Never execute code during download, validation or installation.
+- Install into app-managed storage and use a sandboxed runtime with explicit message passing.
+- Do not trust a manifest's claimed identity or hash without verification against an independent trust source.
+
+The validator is a developer preflight tool. The mobile host must repeat security-sensitive validation during installation; it must never trust a developer's local validation result.
