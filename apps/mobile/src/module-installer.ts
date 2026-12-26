@@ -10,9 +10,21 @@ interface NativeLocationPermissionResult {
 }
 interface NativePermissionsPlugin {
   requestLocation(options: { accuracy: "coarse" | "precise" }): Promise<NativeLocationPermissionResult>;
+  getCurrentLocation(options: { accuracy: "coarse" | "precise" }): Promise<ModuleLocationResult>;
   openAppSettings(): Promise<void>;
 }
 const NativePermissions = registerPlugin<NativePermissionsPlugin>("NativePermissions");
+
+interface ModuleLocationResult {
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number;
+  timestampMs: number;
+  provider: string;
+  altitudeMeters?: number;
+  speedMetersPerSecond?: number;
+  bearingDegrees?: number;
+}
 
 /**
  * Prototype module ZIP installer and sandboxed launcher.
@@ -598,11 +610,94 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
 
   parsed.documentElement.lang = locale;
   parsed.title = `${modulePackage.manifest.name} — Modular Dashboard`;
+  const bridge = parsed.createElement("script");
+  bridge.textContent = `(() => {
+    const pending = new Map();
+    let nextId = 0;
+    window.addEventListener("message", (event) => {
+      const message = event.data;
+      if (!message || message.channel !== "moddash:location" || message.type !== "response" || typeof message.requestId !== "string") return;
+      const request = pending.get(message.requestId);
+      if (!request) return;
+      pending.delete(message.requestId);
+      clearTimeout(request.timeout);
+      if (message.ok) request.resolve(message.data);
+      else request.reject(Object.assign(new Error(message.error || "Location request failed."), { code: message.code || "LOCATION_ERROR" }));
+    });
+    const location = Object.freeze({ getCurrentPosition(options = {}) {
+      const accuracy = options.accuracy === "precise" ? "precise" : "coarse";
+      const requestId = String(++nextId) + "-" + Math.random().toString(36).slice(2);
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => { pending.delete(requestId); reject(Object.assign(new Error("Location request timed out."), { code: "LOCATION_TIMEOUT" })); }, Math.min(Math.max(Number(options.timeoutMs) || 25000, 1000), 30000));
+        pending.set(requestId, { resolve, reject, timeout });
+        window.parent.postMessage({ channel: "moddash:location", type: "request", method: "getCurrentPosition", requestId, accuracy }, "*");
+      });
+    }});
+    Object.defineProperty(window, "modularDashboard", { value: Object.freeze({ location }), configurable: false, writable: false });
+  })();`;
+  parsed.head.prepend(bridge);
+
   const csp = parsed.createElement("meta");
   csp.setAttribute("http-equiv", "Content-Security-Policy");
   csp.setAttribute("content", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'; manifest-src 'none'");
   parsed.head.prepend(csp);
   return `<!doctype html>\n${parsed.documentElement.outerHTML}`;
+}
+
+function attachModuleLocationBridge(frame: HTMLIFrameElement, modulePackage: InstalledModule, locale: string): void {
+  const handleMessage = async (event: MessageEvent): Promise<void> => {
+    if (event.source !== frame.contentWindow) return;
+    const message = event.data;
+    if (!message || typeof message !== "object" || message.channel !== "moddash:location" || message.type !== "request") return;
+    if (message.method !== "getCurrentPosition" || typeof message.requestId !== "string" || message.requestId.length > 100) return;
+
+    const requestId = message.requestId;
+    const respond = (ok: boolean, data?: ModuleLocationResult, error?: string, code?: string): void => {
+      frame.contentWindow?.postMessage({ channel: "moddash:location", type: "response", requestId, ok, ...(data ? { data } : {}), ...(error ? { error } : {}), ...(code ? { code } : {}) }, "*");
+    };
+    const declared = new Set(modulePackage.manifest.permissions);
+    const granted = new Set(modulePackage.grantedPermissions ?? []);
+    const preciseAllowed = declared.has("location:precise") && granted.has("location:precise");
+    const coarseAllowed = declared.has("location:coarse") && granted.has("location:coarse");
+    if (!preciseAllowed && !coarseAllowed) {
+      respond(false, undefined, locale === "es" ? "El módulo no tiene permiso para acceder a la ubicación." : "This module has not been granted location access.", "PERMISSION_DENIED");
+      return;
+    }
+    if (!Capacitor.isNativePlatform()) {
+      respond(false, undefined, locale === "es" ? "La ubicación solo está disponible en la aplicación Android." : "Location access is only available in the Android app.", "UNSUPPORTED_PLATFORM");
+      return;
+    }
+
+    // Prefer precise only when both the manifest and the user's module-level consent allow it.
+    let accuracy: "coarse" | "precise" = preciseAllowed && message.accuracy === "precise" ? "precise" : "coarse";
+    try {
+      const permission = await NativePermissions.requestLocation({ accuracy });
+      if (accuracy === "precise" && !permission.fineGranted) {
+        if (permission.coarseGranted && coarseAllowed) accuracy = "coarse";
+        else {
+          respond(false, undefined, locale === "es" ? "Android no concedió la ubicación precisa." : "Android did not grant precise location.", "PERMISSION_DENIED");
+          return;
+        }
+      }
+      if (accuracy === "coarse" && !permission.coarseGranted && !permission.fineGranted) {
+        respond(false, undefined, locale === "es" ? "Android no concedió el permiso de ubicación." : "Android location permission was not granted.", "PERMISSION_DENIED");
+        return;
+      }
+      const location = await NativePermissions.getCurrentLocation({ accuracy });
+      respond(true, location);
+    } catch (error) {
+      const messageText = error instanceof Error ? error.message : String(error);
+      respond(false, undefined, messageText, "LOCATION_ERROR");
+    }
+  };
+  window.addEventListener("message", handleMessage);
+  const observer = new MutationObserver(() => {
+    if (!frame.isConnected) {
+      window.removeEventListener("message", handleMessage);
+      observer.disconnect();
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -643,6 +738,7 @@ export async function mountInstalledModule(id: string, locale: string, target: H
   frame.setAttribute("referrerpolicy", "no-referrer");
   frame.setAttribute("loading", "eager");
   frame.srcdoc = buildSandboxDocument(installed, locale);
+  attachModuleLocationBridge(frame, installed, locale);
   target.append(frame);
 }
 
@@ -802,6 +898,7 @@ export async function initModuleInstaller(locale: string): Promise<void> {
         frame.setAttribute("loading", "lazy");
         try {
           frame.srcdoc = buildSandboxDocument(installed, locale);
+          attachModuleLocationBridge(frame, installed, locale);
           frameContainer.append(frame);
           status.textContent = locale === "es" ? `Ejecutando ${installed.manifest.name} en un marco aislado.` : `Running ${installed.manifest.name} in an isolated frame.`;
         } catch (error) {

@@ -1,6 +1,6 @@
 # Module Authoring Guide (Draft v0.1)
 
-This guide defines the first public-facing rules for creating modules for Modular Dashboard. It is a **draft**: the package format and static iframe approach are the current prototype contract, while installation, permission enforcement, storage APIs, host messaging and a complete sandbox policy are not implemented yet.
+This guide defines the public-facing rules for creating modules for Modular Dashboard. It remains a **prototype contract**: modules run in sandboxed iframes, and only the host-mediated location API described below is currently connected. Other privileged APIs are not implemented.
 
 The aim is that a module author can use ordinary HTML, CSS and JavaScript, package the files as a ZIP, and later install it without changing the host application.
 
@@ -56,7 +56,7 @@ A manifest is metadata, not proof that a module is safe or that its author is ge
 - The module must tolerate being displayed in a constrained iframe and at its minimum dimensions.
 - Keep scripts, styles, fonts and images inside the package. Do not load executable code from a CDN.
 - Do not access `window.parent.document`, `window.top.document`, or attempt to escape the iframe.
-- Do not depend on an undocumented `postMessage` protocol. Host-to-module communication is not a stable public API yet.
+- Use only documented host APIs. Do not implement your own `postMessage` protocol or attempt to access native plugins directly.
 
 ### Planned lifecycle contract
 
@@ -93,7 +93,40 @@ Only request identifiers already recognized by the host specification. The initi
 - `calendar:write`
 - `account:google`
 
-The installer now records per-module consent decisions for these identifiers and exposes a permission-management control. **This is only the consent registry milestone:** location, calendar, Google OAuth, and the other privileged host APIs are not connected to modules yet. A saved grant does not provide data access. The future host API must check the current grant on every request and fail closed after revocation. Do not request a permission unless the module genuinely needs it. Unknown permission identifiers are rejected.
+The installer records per-module consent decisions and exposes a permission-management control. The Android host now exposes a restricted location API. The host checks the module's manifest and current consent on every request, then checks Android's runtime permission. Revoking module consent prevents subsequent requests. Calendar, Google OAuth, and the other privileged APIs are not connected yet. Do not request a permission unless the module genuinely needs it. Unknown permission identifiers are rejected.
+
+### Location API (prototype)
+
+Declare the capability in the root `manifest.json`:
+
+```json
+"permissions": ["location:coarse"]
+```
+
+Use `location:precise` only when accurate positioning is essential. A module may declare both identifiers, but the host still checks which permissions the user granted individually. A grant in the dashboard and Android's device permission are separate requirements.
+
+The host injects this API into the sandbox:
+
+```js
+try {
+  const position = await window.modularDashboard.location.getCurrentPosition({
+    accuracy: "coarse", // "coarse" or "precise"
+    timeoutMs: 20000
+  });
+
+  console.log(position.latitude, position.longitude);
+  console.log("Accuracy (m):", position.accuracyMeters);
+  console.log("Timestamp:", new Date(position.timestampMs));
+} catch (error) {
+  // Examples: PERMISSION_DENIED, LOCATION_TIMEOUT,
+  // LOCATION_ERROR, UNSUPPORTED_PLATFORM
+  console.error(error.code, error.message);
+}
+```
+
+`getCurrentPosition()` returns a Promise with `latitude`, `longitude`, `accuracyMeters`, `timestampMs`, and `provider`. For a precise result, `altitudeMeters`, `speedMetersPerSecond`, and `bearingDegrees` may also be present. Coarse-only access rounds coordinates and suppresses those additional fields. `timeoutMs` is clamped to a safe range by the sandbox API. Location is requested on demand; do not poll continuously unless the user-facing feature truly needs it.
+
+The API is currently supported in the Android app only. It does not grant background location access. The host may show Android's runtime permission dialog when a module calls the API. If the user denies permission or revokes module consent, the Promise rejects. Handle errors and offer a useful fallback; never assume location access is available.
 
 ## 6. User interface and accessibility
 
@@ -147,7 +180,7 @@ A module that targets an unsupported host/API version must not be loaded. A fail
 
 ## 11. Current limitations
 
-As of draft v0.1, this project does not yet provide a production module installer, a secure ZIP extractor, enforceable capability permissions, a stable host messaging protocol, a module-specific persistent storage API, or a formal code-signing system. The clock iframe is a prototype, not evidence that these systems are complete.
+As of prototype v0.1, location access is mediated by the host and enforced against the current per-module consent and Android runtime permission. Calendar access, Google OAuth, module-specific persistent storage, background location, a formal code-signing system, and a production-grade security review are not implemented. The iframe is an isolation layer, not a guarantee that arbitrary module code is safe.
 
 ## 12. Contributing
 
