@@ -57,6 +57,25 @@ const ALLOWED_PERMISSIONS = new Set([
   "account:google"
 ]);
 
+/** Accept a single DNS hostname only; schemes, ports, paths, wildcards, and IP literals are not allowed. */
+function networkPermissionHostname(permission: string): string | null {
+  if (!permission.startsWith("network:")) return null;
+  const hostname = permission.slice("network:".length).toLowerCase();
+  if (!hostname || hostname.length > 253 || hostname.endsWith(".")) return null;
+  const labels = hostname.split(".");
+  if (labels.length < 2 || labels.some((label) =>
+    label.length < 1 || label.length > 63 ||
+    !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)
+  )) return null;
+  // Avoid treating dotted-decimal IPv4 addresses as hostnames.
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname)) return null;
+  return hostname;
+}
+
+function isSupportedPermission(permission: string): boolean {
+  return ALLOWED_PERMISSIONS.has(permission) || networkPermissionHostname(permission) !== null;
+}
+
 interface ModuleManifest {
   schemaVersion: number;
   id: string;
@@ -381,7 +400,7 @@ function validateManifest(bytes: Uint8Array, files: Map<string, Uint8Array>): Mo
   if (!files.has(value.entry)) throw new InstallError(`Entry HTML file not found: ${value.entry}`);
   if (!Array.isArray(value.permissions) || value.permissions.some((permission) => typeof permission !== "string")) throw new InstallError("permissions must be an array of strings.");
   if (new Set(value.permissions).size !== value.permissions.length) throw new InstallError("permissions contains duplicate values.");
-  const unsupported = value.permissions.filter((permission) => !ALLOWED_PERMISSIONS.has(permission));
+  const unsupported = value.permissions.filter((permission) => !isSupportedPermission(permission));
   if (unsupported.length) throw new InstallError(`Unsupported permission(s): ${unsupported.join(", ")}.`);
   if (!isRecord(value.defaultDimensions)) throw new InstallError("defaultDimensions must be an object.");
   const dims = value.defaultDimensions;
@@ -414,6 +433,12 @@ function permissionDescription(permission: string, locale: string): string {
     "calendar:write": ["Create or modify calendar events", "Crear o modificar eventos del calendario"],
     "account:google": ["Connect a Google account through the host", "Conectar una cuenta de Google mediante la aplicación anfitriona"]
   };
+  const networkHost = networkPermissionHostname(permission);
+  if (networkHost) {
+    return locale === "es"
+      ? `Permitir conexiones HTTPS a ${networkHost}`
+      : `Allow HTTPS connections to ${networkHost}`;
+  }
   const pair = descriptions[permission];
   return pair ? pair[locale === "es" ? 1 : 0] : permission;
 }
@@ -422,9 +447,20 @@ function consentPrompt(permission: string, locale: string, currentlyGranted: boo
   const action = currentlyGranted
     ? (locale === "es" ? "¿Revocar este permiso?" : "Revoke this permission?")
     : (locale === "es" ? "¿Conceder este permiso?" : "Grant this permission?");
+  const networkHost = networkPermissionHostname(permission);
+  if (networkHost) {
+    return `${action}\n\n${permissionDescription(permission, locale)}\n\n${locale === "es"
+      ? `El módulo solo podrá iniciar conexiones HTTPS al host declarado ${networkHost} mientras este permiso esté concedido. Revisa la confianza que tienes en ese servicio.`
+      : `The module may initiate HTTPS connections only to the declared host ${networkHost} while this permission is granted. Make sure you trust that service.`}`;
+  }
+  if (permission === "network:limited") {
+    return `${action}\n\n${permissionDescription(permission, locale)}\n\n${locale === "es"
+      ? "Este permiso heredado permite conexiones HTTPS a cualquier host. Para limitar el acceso, usa permisos específicos como network:api.example.com."
+      : "This legacy permission allows HTTPS connections to any host. For restricted access, use host-specific permissions such as network:api.example.com."}`;
+  }
   return `${action}\n\n${permissionDescription(permission, locale)}\n\n${locale === "es"
-    ? "Nota: esta versión guarda tu decisión, pero las API de ubicación, calendario y Google aún no están conectadas. Conceder permiso no proporciona acceso a esos datos todavía."
-    : "Note: this version records your choice, but location, calendar, and Google APIs are not connected yet. Granting consent does not provide access to those data yet."}`;
+    ? "Nota: conceder un permiso no garantiza que una API esté disponible; el anfitrión comprueba por separado el acceso a los datos del dispositivo."
+    : "Note: granting a permission does not guarantee an API is available; the host separately enforces access to device data."}`;
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -637,9 +673,33 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
   })();`;
   parsed.head.prepend(bridge);
 
+  // Host-specific network permissions are preferred. The legacy network:limited
+  // permission remains supported for older modules and permits any HTTPS host.
+  const declaredPermissions = new Set(modulePackage.manifest.permissions);
+  const grantedPermissions = new Set(modulePackage.grantedPermissions ?? []);
+  const effectiveNetworkPermissions = [...declaredPermissions].filter((permission) =>
+    grantedPermissions.has(permission) &&
+    (permission === "network:limited" || networkPermissionHostname(permission) !== null)
+  );
+  const allowAnyHttps = effectiveNetworkPermissions.includes("network:limited");
+  const networkOrigins = effectiveNetworkPermissions
+    .map(networkPermissionHostname)
+    .filter((hostname): hostname is string => hostname !== null)
+    .map((hostname) => `https://${hostname}`);
+  const connectSources = [
+    ...(allowAnyHttps ? ["https:"] : []),
+    ...networkOrigins
+  ];
+  const connectSource = connectSources.length > 0
+    ? [...new Set(connectSources)].join(" ")
+    : "'none'";
+
   const csp = parsed.createElement("meta");
   csp.setAttribute("http-equiv", "Content-Security-Policy");
-  csp.setAttribute("content", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'; manifest-src 'none'");
+  csp.setAttribute(
+    "content",
+    `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src ${connectSource}; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'; manifest-src 'none'`
+  );
   parsed.head.prepend(csp);
   return `<!doctype html>\n${parsed.documentElement.outerHTML}`;
 }

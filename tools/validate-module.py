@@ -44,6 +44,30 @@ MODULE_ID = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)+$")
 LOCALE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 ENTRY = re.compile(r"^[A-Za-z0-9._/-]+\.html$")
 
+
+def network_permission_hostname(permission: str) -> str | None:
+    """Return a valid hostname from network:<hostname>, otherwise None."""
+    prefix = "network:"
+    if not permission.startswith(prefix):
+        return None
+    hostname = permission[len(prefix):].lower()
+    if not hostname or len(hostname) > 253 or hostname.endswith("."):
+        return None
+    # Reject IPv4-looking dotted-decimal addresses; permissions are DNS hostnames.
+    if re.fullmatch(r"[0-9.]+", hostname):
+        return None
+    labels = hostname.split(".")
+    if len(labels) < 2:
+        return None
+    label_pattern = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+    if any(len(label) > 63 or not label_pattern.fullmatch(label) for label in labels):
+        return None
+    return hostname
+
+
+def is_supported_permission(permission: str) -> bool:
+    return permission in ALLOWED_PERMISSIONS or network_permission_hostname(permission) is not None
+
 class ValidationError(Exception):
     pass
 
@@ -119,7 +143,7 @@ def check_manifest(raw: bytes, files: set[str]) -> tuple[dict[str, Any], list[st
     else:
         if len(permissions) != len(set(permissions)):
             errors.append("permissions contains duplicate values")
-        unknown_permissions = sorted(set(permissions) - ALLOWED_PERMISSIONS)
+        unknown_permissions = sorted(permission for permission in set(permissions) if not is_supported_permission(permission))
         if unknown_permissions:
             errors.append("Unsupported permissions: " + ", ".join(unknown_permissions))
 

@@ -54,6 +54,9 @@ Before writing code, inspect the actual project and identify:
 10. The localization implementation and existing translation files.
 11. The module storage and lifecycle APIs.
 12. The build scripts and existing tests.
+13. The permission model, permission grant persistence, and install/manage/revoke user interface.
+14. Any location API bridge and its runtime grant checks.
+15. Network permission enforcement, hostname validation, redirect handling, and the relationship between permission grants and Content Security Policy.
 
 Relevant paths may include:
 
@@ -127,9 +130,9 @@ If the module needs configuration, expose it through the host's documented modul
 
 ## 4. Manifest and package requirements
 
-Read the actual manifest schema before generating the package.
+Read the actual manifest schema before generating the package. Confirm the manifest filename and format from the repository (for example, `manifest.json` or `module.json`); do not create competing manifests unless the installer explicitly requires them.
 
-Populate every required property with a valid value. Include optional properties only when the host supports them.
+Populate every required property with a valid value. Include optional properties only when the host supports them. Permission declarations must use the exact identifiers and syntax supported by the current host permission model.
 
 Typical metadata may include:
 
@@ -141,7 +144,7 @@ Typical metadata may include:
 - Module API compatibility.
 - Author or publisher.
 - License.
-- Supported permissions.
+- Supported permissions, including any required location and hostname-specific network permissions.
 - Dependencies, if supported.
 - Localization metadata, if supported.
 - Minimum host version, if supported.
@@ -241,19 +244,70 @@ The module must respect the host's sandbox and permission model.
 12. Never store secrets in the package or client-side source.
 13. Explain any security or privacy limitations in the module documentation.
 
-Request the minimum permissions necessary.
+Request the minimum permissions necessary. Permission support must be verified against the current repository and host runtime. If the current installer rejects non-empty permission declarations or does not enforce a required permission, do not bypass the restriction, omit the declaration, or claim the feature is secured. Instead, report the incompatibility and propose a separate, minimal host-level implementation. The module must not rely on a permission flow that has not been verified.
 
-If the current installer rejects all non-empty permission declarations, the module must remain compatible with that restriction. Do not bypass it by omitting required permissions or accessing restricted functionality through undocumented APIs.
+### Permission declarations and host-enforced access
+
+Treat permissions as explicit requests that must be declared in the module's root manifest and approved by the user through the dashboard's existing permission flow. Request only the minimum permissions the feature actually needs. Never omit a required permission or use an undocumented API to work around a denial.
+
+**Location permissions**
+
+- Use `location:coarse` when approximate location is sufficient.
+- Use `location:precise` only when precise location is genuinely necessary and the host supports it.
+- Do not request both levels unless the documented host model requires both.
+- When the repository verifies the supported host API, use `window.modularDashboard.location.getCurrentPosition({ accuracy: "coarse", timeoutMs: 20000 })` for coarse location (or the documented equivalent for precise location).
+- Handle rejection, denial, timeout, unavailable location, and unsupported APIs with clear localized messages. Do not silently fall back to browser geolocation or another lower-level API unless the host explicitly documents that fallback.
+- Treat coordinates and accuracy as potentially sensitive data; use them only for the requested feature and do not transmit or persist them unnecessarily.
+
+**Hostname-specific network permissions**
+
+- Declare one `network:<hostname>` permission for every external hostname the module needs to contact. For example, a request to `https://api.example.com/data` requires `network:api.example.com`.
+- Declare the hostname only: no scheme, path, port, or wildcard. Use HTTPS for remote requests unless the host and use case explicitly justify otherwise.
+- Keep network requests limited to the declared, user-granted hosts. Do not use broad or wildcard network permissions when hostnames can be specified.
+- Use ordinary `fetch()` only where the host's runtime and permission enforcement allow it. A manifest declaration by itself does not grant access.
+- Do not assume that adding a hostname to `connect-src` alone is sufficient enforcement. Verify that the host's network permission patch checks grants and prevents access to undeclared destinations, including redirect-based bypasses.
+- Account for CORS separately: a dashboard grant does not override the remote server's CORS policy.
+- Explain the external service, purpose of requests, data sent, offline limitations, and relevant privacy implications in the module README.
+
+**Host permission implementation**
+
+Before relying on a permission, inspect the real manifest schema, validator, installer, permission-management UI and persistence, runtime/sandbox, and network policy. Verify that the host:
+1. recognizes and validates the permission identifier;
+2. presents the requested permission(s) to the user during installation or permission management;
+3. stores grants and denials by module and permission;
+4. checks the grant at runtime for each protected operation;
+5. enforces the decision in the relevant API, sandbox, or network layer;
+6. supports review and revocation, with changes taking effect promptly; and
+7. denies undeclared, malformed, or ungranted access by default.
+
+Do not invent host APIs or assume a proposed patch is already installed. If support is absent, incomplete, or unverified, implement the module only as far as the verified interfaces allow and provide a separate, minimal host patch with tests. Do not silently bundle host changes into the module ZIP or claim that the permission works until integration has been verified.
 
 ### Content Security Policy
 
 Respect the host's existing Content Security Policy and iframe sandbox configuration. Do not weaken the host's policy merely to make the module work.
 
-If the required feature cannot function under the existing policy, explain why and propose a narrowly scoped, explicit host-level change.
+If the required feature cannot function under the existing policy, explain why and propose a narrowly scoped, explicit host-level change. Network policy must be consistent with user-granted hostname permissions; a CSP allowlist alone is not a substitute for permission checks.
 
 ---
 
-## 7. Localization
+## 7. Permission workflow and acceptance rules
+
+Use this checklist whenever a module needs location, network access, or any other protected capability.
+
+1. **Determine the real manifest contract.** Inspect the repository to confirm the manifest filename, schema, permission identifier syntax, and validator allowlist.
+2. **Map requirements to minimal permissions.** For location, prefer `location:coarse` unless the feature demonstrably requires `location:precise`. For each network destination, declare `network:<hostname>` separately, with hostname only.
+3. **Verify the complete host flow.** Inspect consent UI, grant persistence, runtime API checks, sandbox/network enforcement, revocation behavior, and error handling. A manifest string alone is not a working permission implementation.
+4. **Use only verified APIs.** Use the documented host location bridge where available. Do not silently fall back to `navigator.geolocation`, undocumented parent messaging, or another route that bypasses host consent.
+5. **Enforce network grants end-to-end.** Confirm the runtime prevents requests to undeclared or ungranted hosts and prevents redirects from escaping the allowed host set. Do not treat `connect-src` as the only authorization layer.
+6. **Keep host and module changes separate.** If host support is missing, produce a minimal, separately identified host patch and the module package. State any dependency between them.
+7. **Test permission lifecycle paths.** Test granted, denied, revoked, missing, malformed, and undeclared permissions, along with location timeouts and network/CORS failures.
+8. **Report accurately.** State whether the host implementation was actually tested. If only module-level tests ran, mark end-to-end permission enforcement as unverified.
+
+Do not change the repository's permission identifiers or invent new ones to match these examples. The live repository's implementation is authoritative; when it does not yet support the required behavior, explicitly identify the gap and propose the necessary host change.
+
+---
+
+## 8. Localization
 
 The module must support English and Spanish unless the requested functionality makes localization genuinely irrelevant.
 
@@ -277,7 +331,7 @@ If the module uses an internal translation fallback, ensure it does not conflict
 
 ---
 
-## 8. Responsive design and visual conventions
+## 9. Responsive design and visual conventions
 
 The module must work within the host's compact dashboard tile and, where applicable, a larger module view.
 
@@ -311,7 +365,7 @@ Use scoped class names to avoid CSS collisions with the host or other modules. D
 
 ---
 
-## 9. Storage and persistence
+## 10. Storage and persistence
 
 Use the existing module storage API if one is provided.
 
@@ -333,7 +387,7 @@ Document whether uninstalling the module removes its stored data, preserves it, 
 
 ---
 
-## 10. Dependencies and performance
+## 11. Dependencies and performance
 
 Prefer native browser APIs and existing project dependencies.
 
@@ -360,7 +414,7 @@ If a feature requires substantial computation or storage, explain its performanc
 
 ---
 
-## 11. Error handling and user experience
+## 12. Error handling and user experience
 
 Every operation that can fail must have an intentional failure path.
 
@@ -388,7 +442,7 @@ For operations that may overwrite user data, explain the consequences and avoid 
 
 ---
 
-## 12. Testing and acceptance criteria
+## 13. Testing and acceptance criteria
 
 Use the repository's existing test framework and conventions.
 
@@ -425,9 +479,15 @@ Do not invent test commands. Inspect `package.json`, project configuration, and 
 - Missing translations fall back correctly.
 - Language changes do not require a full reinstall.
 
-**Security**
+**Security and permissions**
 - No sandbox escape is attempted.
-- No unauthorized permissions are used.
+- Every required permission is declared using the repository's exact manifest syntax.
+- Installation or permission management clearly requests the declared permissions and records the user's decisions.
+- Missing, denied, revoked, malformed, or undeclared permissions fail closed.
+- Location requests use only the documented host API and requested accuracy; denial, timeout, and unavailable-location paths are tested.
+- Network requests use HTTPS and only user-granted hostnames.
+- Network enforcement is tested against undeclared hosts and redirects, not merely inferred from a CSP directive.
+- CORS errors are handled distinctly from dashboard permission denials where feasible.
 - Untrusted input is handled safely.
 - No unauthorized remote code or data transmission is introduced.
 
@@ -443,7 +503,7 @@ Never claim a successful build or test unless it was run and its result was obse
 
 ---
 
-## 13. Required deliverables
+## 14. Required deliverables
 
 Provide the following deliverables for every module.
 
@@ -467,7 +527,7 @@ A README that explains:
 - Installation procedure.
 - User-facing features.
 - Configuration.
-- Permissions.
+- Permissions requested, why each is needed, and how grants/denials/revocation are handled.
 - Storage and data handling.
 - Network usage.
 - Offline behavior.
@@ -498,7 +558,8 @@ Summarize:
 - Files created.
 - Existing files modified.
 - Dependencies added, if any.
-- Host changes required, if any.
+- Host changes required, if any, including permission schema, consent UI, grant persistence, runtime enforcement, and tests.
+- Permission integration status (verified, partially implemented, or unverified).
 - Commands executed.
 - Tests passed and failed.
 - Remaining limitations.
@@ -511,7 +572,7 @@ If the module requires a change to the host application, provide a separate, min
 
 ---
 
-## 14. Rules for modifying the existing project
+## 15. Rules for modifying the existing project
 
 Follow these rules throughout development:
 
@@ -532,7 +593,7 @@ If you discover a mismatch between this prompt and the current project, report i
 
 ---
 
-## 15. Development workflow
+## 16. Development workflow
 
 Follow this order:
 
@@ -542,7 +603,7 @@ Read the current manifest schema, module template, working modules, validator, i
 
 **Phase 2 — Design**
 
-Translate my requirements into a concise feature specification. Identify the UI, data model, lifecycle, permissions, storage needs, localization keys, and any host integration changes.
+Translate my requirements into a concise feature specification. Identify the UI, data model, lifecycle, permissions, storage needs, localization keys, and any host integration changes. For every requested permission, map the manifest declaration to the user-consent flow and the runtime enforcement point. For network access, list each required hostname individually. For location, choose the least-precise sufficient permission.
 
 **Phase 3 — Implement**
 
@@ -566,7 +627,7 @@ Ask me a question only when an ambiguity materially affects functionality, data 
 
 ---
 
-## 16. My requested module
+## 17. My requested module
 
 Use the following description as the functional specification.
 
