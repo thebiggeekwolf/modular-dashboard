@@ -4,6 +4,16 @@ interface NativeZipPickerResult { name: string; mimeType: string; size: number; 
 interface NativeZipPickerPlugin { pickZip(): Promise<NativeZipPickerResult>; }
 const NativeZipPicker = registerPlugin<NativeZipPickerPlugin>("NativeZipPicker");
 
+interface NativeLocationPermissionResult {
+  coarseGranted: boolean;
+  fineGranted: boolean;
+}
+interface NativePermissionsPlugin {
+  requestLocation(options: { accuracy: "coarse" | "precise" }): Promise<NativeLocationPermissionResult>;
+  openAppSettings(): Promise<void>;
+}
+const NativePermissions = registerPlugin<NativePermissionsPlugin>("NativePermissions");
+
 /**
  * Prototype module ZIP installer and sandboxed launcher.
  * Security-sensitive checks are repeated in the host; this is not a trust certificate.
@@ -851,11 +861,48 @@ export async function initModuleInstaller(locale: string): Promise<void> {
         status.textContent = locale === "es" ? "Instalación cancelada." : "Installation cancelled.";
         return;
       }
+
+      // Module consent and Android runtime permission are separate grants.
+      // Ask Android only when the user has consented to a location capability.
+      const requestsPreciseLocation = grantedPermissions.includes("location:precise");
+      const requestsCoarseLocation = grantedPermissions.includes("location:coarse");
+      let androidLocationNote = "";
+      if (Capacitor.isNativePlatform() && (requestsCoarseLocation || requestsPreciseLocation)) {
+        try {
+          const result = await NativePermissions.requestLocation({
+            accuracy: requestsPreciseLocation ? "precise" : "coarse"
+          });
+          const requiredLocationGranted = requestsPreciseLocation
+            ? result.fineGranted
+            : result.coarseGranted;
+          if (requestsPreciseLocation && !result.fineGranted && result.coarseGranted) {
+            const openSettings = window.confirm(locale === "es"
+              ? "Android solo concedió ubicación aproximada. ¿Quieres abrir los ajustes de Modular Dashboard para intentar habilitar la ubicación precisa?"
+              : "Android granted approximate location only. Open Modular Dashboard settings to try enabling precise location?");
+            if (openSettings) await NativePermissions.openAppSettings();
+            androidLocationNote = locale === "es"
+              ? " Android solo concedió ubicación aproximada."
+              : " Android granted approximate location only.";
+          } else if (!requiredLocationGranted) {
+            const openSettings = window.confirm(locale === "es"
+              ? "Android no concedió el permiso de ubicación solicitado. ¿Quieres abrir los ajustes de Modular Dashboard para revisarlo?"
+              : "Android did not grant the requested location permission. Open Modular Dashboard settings to review it?");
+            if (openSettings) await NativePermissions.openAppSettings();
+            androidLocationNote = locale === "es"
+              ? " El permiso de Android para ubicación no está concedido; puedes cambiarlo en los ajustes de la aplicación."
+              : " Android location permission is not granted; you can change it in the app settings.";
+          }
+        } catch {
+          androidLocationNote = locale === "es"
+            ? " No se pudo completar la solicitud de permiso de Android."
+            : " The Android permission request could not be completed.";
+        }
+      }
       await saveInstalled(installed);
       window.dispatchEvent(new CustomEvent("moddash:modules-changed"));
       status.textContent = locale === "es"
-        ? `Instalado: ${manifest.name} v${manifest.version}. Pulsa «Ejecutar» para abrirlo. Se guardaron ${grantedPermissions.length} permisos concedidos; las API de dispositivo aún no están conectadas.`
-        : `Installed: ${manifest.name} v${manifest.version}. Select Launch to open it. Saved ${grantedPermissions.length} permission grants; device APIs are not connected yet.`;
+        ? `Instalado: ${manifest.name} v${manifest.version}. Pulsa «Ejecutar» para abrirlo. Se guardaron ${grantedPermissions.length} permisos concedidos; las API de dispositivo aún no están conectadas.${androidLocationNote}`
+        : `Installed: ${manifest.name} v${manifest.version}. Select Launch to open it. Saved ${grantedPermissions.length} permission grants; device APIs are not connected yet.${androidLocationNote}`;
       fileInput.value = "";
       selectedNativeFile = null;
       selectedFileLabel.textContent = locale === "es" ? "Ningún archivo seleccionado." : "No file selected.";
