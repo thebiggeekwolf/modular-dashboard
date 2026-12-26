@@ -1,3 +1,9 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
+
+interface NativeZipPickerResult { name: string; mimeType: string; size: number; data: string; }
+interface NativeZipPickerPlugin { pickZip(): Promise<NativeZipPickerResult>; }
+const NativeZipPicker = registerPlugin<NativeZipPickerPlugin>("NativeZipPicker");
+
 /**
  * Prototype module ZIP installer and sandboxed launcher.
  * Security-sensitive checks are repeated in the host; this is not a trust certificate.
@@ -21,7 +27,12 @@ const ALLOWED_PERMISSIONS = new Set([
   "media:read",
   "network:limited",
   "clipboard:read",
-  "clipboard:write"
+  "clipboard:write",
+  "location:coarse",
+  "location:precise",
+  "calendar:read",
+  "calendar:write",
+  "account:google"
 ]);
 
 interface ModuleManifest {
@@ -49,6 +60,8 @@ interface InstalledModule {
   manifest: ModuleManifest;
   files: PackageFile[];
   installedAt: number;
+  /** User consent records only; runtime APIs must independently enforce these grants. */
+  grantedPermissions?: string[];
 }
 
 interface ZipEntry {
@@ -232,6 +245,7 @@ async function inflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 async function readZipPackage(file: File): Promise<Map<string, Uint8Array>> {
+  if (file.size === 0) throw new InstallError("The selected file is empty or its contents could not be read.");
   if (file.size > MAX_ARCHIVE_BYTES) throw new InstallError("ZIP archive exceeds the 30 MiB upload limit.");
   if (!file.name.toLowerCase().endsWith(".zip")) throw new InstallError("Choose a .zip module package.");
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -347,9 +361,6 @@ function validateManifest(bytes: Uint8Array, files: Map<string, Uint8Array>): Mo
   if (new Set(value.permissions).size !== value.permissions.length) throw new InstallError("permissions contains duplicate values.");
   const unsupported = value.permissions.filter((permission) => !ALLOWED_PERMISSIONS.has(permission));
   if (unsupported.length) throw new InstallError(`Unsupported permission(s): ${unsupported.join(", ")}.`);
-  if (value.permissions.length > 0) {
-    throw new InstallError("This host prototype cannot grant module permissions yet. For now, only modules declaring permissions: [] can be installed.");
-  }
   if (!isRecord(value.defaultDimensions)) throw new InstallError("defaultDimensions must be an object.");
   const dims = value.defaultDimensions;
   if (Object.keys(dims).some((key) => !["width", "height", "minWidth", "minHeight"].includes(key))) throw new InstallError("defaultDimensions contains unsupported fields.");
@@ -365,6 +376,33 @@ function validateManifest(bytes: Uint8Array, files: Map<string, Uint8Array>): Mo
   }
   if (new Set(value.locales).size !== value.locales.length) throw new InstallError("locales contains duplicate values.");
   return value as unknown as ModuleManifest;
+}
+
+function permissionDescription(permission: string, locale: string): string {
+  const descriptions: Record<string, [string, string]> = {
+    "storage:module": ["Private storage for this module", "Almacenamiento privado para este módulo"],
+    notifications: ["Show notifications", "Mostrar notificaciones"],
+    "media:read": ["Read selected media", "Leer archivos multimedia seleccionados"],
+    "network:limited": ["Access approved network destinations", "Acceder a destinos de red aprobados"],
+    "clipboard:read": ["Read clipboard contents", "Leer el contenido del portapapeles"],
+    "clipboard:write": ["Write to the clipboard", "Escribir en el portapapeles"],
+    "location:coarse": ["Use approximate device location", "Usar la ubicación aproximada del dispositivo"],
+    "location:precise": ["Use precise device location", "Usar la ubicación precisa del dispositivo"],
+    "calendar:read": ["Read calendar events", "Leer eventos del calendario"],
+    "calendar:write": ["Create or modify calendar events", "Crear o modificar eventos del calendario"],
+    "account:google": ["Connect a Google account through the host", "Conectar una cuenta de Google mediante la aplicación anfitriona"]
+  };
+  const pair = descriptions[permission];
+  return pair ? pair[locale === "es" ? 1 : 0] : permission;
+}
+
+function consentPrompt(permission: string, locale: string, currentlyGranted: boolean): string {
+  const action = currentlyGranted
+    ? (locale === "es" ? "¿Revocar este permiso?" : "Revoke this permission?")
+    : (locale === "es" ? "¿Conceder este permiso?" : "Grant this permission?");
+  return `${action}\n\n${permissionDescription(permission, locale)}\n\n${locale === "es"
+    ? "Nota: esta versión guarda tu decisión, pero las API de ubicación, calendario y Google aún no están conectadas. Conceder permiso no proporciona acceso a esos datos todavía."
+    : "Note: this version records your choice, but location, calendar, and Google APIs are not connected yet. Granting consent does not provide access to those data yet."}`;
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -564,6 +602,40 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
   return node;
 }
 
+export interface DashboardModuleSummary {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+}
+
+export async function listInstalledModuleSummaries(): Promise<DashboardModuleSummary[]> {
+  const modules = await listInstalled();
+  return modules.map((modulePackage) => ({
+    id: modulePackage.id,
+    name: modulePackage.manifest.name,
+    description: modulePackage.manifest.description,
+    version: modulePackage.manifest.version
+  }));
+}
+
+export async function mountInstalledModule(id: string, locale: string, target: HTMLElement): Promise<void> {
+  target.replaceChildren();
+  const modules = await listInstalled();
+  const installed = modules.find((modulePackage) => modulePackage.id === id);
+  if (!installed) {
+    target.textContent = locale === "es" ? "Este módulo ya no está instalado." : "This module is no longer installed.";
+    return;
+  }
+  const frame = element("iframe", "dashboard-module-frame");
+  frame.title = installed.manifest.name;
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.setAttribute("loading", "eager");
+  frame.srcdoc = buildSandboxDocument(installed, locale);
+  target.append(frame);
+}
+
 export async function initModuleInstaller(locale: string): Promise<void> {
   const root = document.querySelector<HTMLElement>("#module-installer");
   if (!root) return;
@@ -583,21 +655,67 @@ export async function initModuleInstaller(locale: string): Promise<void> {
 
   const form = element("form", "module-import-form");
   form.noValidate = true;
+  const isNative = Capacitor.isNativePlatform();
   const fileLabel = element("label", "module-file-label", locale === "es" ? "Paquete de módulo (.zip)" : "Module package (.zip)");
   const fileInput = element("input");
   fileInput.type = "file";
-  fileInput.accept = ".zip,application/zip";
-  fileInput.required = true;
+  fileInput.accept = ".zip,application/zip,application/x-zip-compressed";
+  fileInput.required = !isNative;
   fileInput.id = "module-zip-input";
+  fileInput.hidden = isNative;
   fileLabel.append(fileInput);
+
+  const nativePickButton = element("button", "secondary-button", locale === "es" ? "Elegir archivo ZIP" : "Choose ZIP file");
+  nativePickButton.type = "button";
+  nativePickButton.hidden = !isNative;
+  const selectedFileLabel = element("p", "module-selected-file", locale === "es" ? "Ningún archivo seleccionado." : "No file selected.");
+  let selectedNativeFile: File | null = null;
+
+  fileInput.addEventListener("change", () => {
+    const picked = fileInput.files?.[0] ?? null;
+    selectedFileLabel.textContent = picked
+      ? `${picked.name} (${picked.size.toLocaleString()} bytes)`
+      : (locale === "es" ? "Ningún archivo seleccionado." : "No file selected.");
+    if (picked) status.textContent = locale === "es" ? "Archivo seleccionado. Pulsa «Validar e instalar» para continuar." : "File selected. Select Validate and install to continue.";
+  });
+
+  nativePickButton.addEventListener("click", async () => {
+    nativePickButton.disabled = true;
+    selectedNativeFile = null;
+    selectedFileLabel.textContent = locale === "es" ? "Abriendo selector de archivos…" : "Opening file picker…";
+    status.textContent = locale === "es" ? "Esperando el selector de archivos de Android…" : "Waiting for Android file picker…";
+    try {
+      const picked = await NativeZipPicker.pickZip();
+      const binary = atob(picked.data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      if (bytes.byteLength === 0) throw new InstallError("Android returned an empty file (0 bytes).");
+      // Some Android document providers expose an opaque ID (for example, "msf:1000089915")
+      // as DISPLAY_NAME instead of the real filename. The ZIP parser validates the actual bytes,
+      // so use a neutral .zip filename when the provider does not supply a usable ZIP name.
+      const displayName = picked.name && picked.name.toLowerCase().endsWith(".zip")
+        ? picked.name
+        : "module.zip";
+      selectedNativeFile = new File([bytes], displayName, { type: picked.mimeType || "application/zip" });
+      selectedFileLabel.textContent = `${displayName} (${bytes.byteLength.toLocaleString()} bytes)`;
+      status.textContent = locale === "es" ? "Archivo leído correctamente. Pulsa «Validar e instalar» para continuar." : "File read successfully. Select Validate and install to continue.";
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      selectedFileLabel.textContent = `${locale === "es" ? "Error al seleccionar" : "Selection error"}: ${message}`;
+      status.textContent = message;
+    } finally {
+      nativePickButton.disabled = false;
+    }
+  });
+
   const installButton = element("button", "primary-button", locale === "es" ? "Validar e instalar" : "Validate and install");
   installButton.type = "submit";
-  form.append(fileLabel, installButton);
+  form.append(fileLabel, nativePickButton, selectedFileLabel, installButton);
   root.append(form);
 
   const status = element("p", "module-install-status", locale === "es"
-    ? "Solo se aceptan módulos sin permisos solicitados. La instalación no certifica que el código sea confiable."
-    : "Only modules requesting no permissions are accepted. Installation does not certify that code is trustworthy.");
+    ? "Los permisos solicitados se revisan por separado. Por ahora, se guarda tu consentimiento, pero las API de ubicación, calendario y Google aún no están conectadas. La instalación no certifica que el código sea confiable."
+    : "Requested permissions are reviewed individually. For now, your consent is recorded, but location, calendar, and Google APIs are not connected yet. Installation does not certify that code is trustworthy.");
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
   root.append(status);
@@ -624,7 +742,42 @@ export async function initModuleInstaller(locale: string): Promise<void> {
       details.append(element("h4", "", installed.manifest.name));
       details.append(element("p", "installed-module-meta", `v${installed.manifest.version} · ${installed.manifest.id}`));
       details.append(element("p", "installed-module-description", installed.manifest.description));
+      const granted = new Set(installed.grantedPermissions ?? []);
+      const permissionSummary = installed.manifest.permissions.length === 0
+        ? (locale === "es" ? "Permisos solicitados: ninguno" : "Requested permissions: none")
+        : (locale === "es"
+          ? `Permisos concedidos: ${granted.size} de ${installed.manifest.permissions.length}`
+          : `Permissions granted: ${granted.size} of ${installed.manifest.permissions.length}`);
+      details.append(element("p", "installed-module-meta", permissionSummary));
+      if (installed.manifest.permissions.length > 0) {
+        details.append(element("p", "installed-module-meta", installed.manifest.permissions.map((permission) =>
+          `${granted.has(permission) ? "✓" : "○"} ${permissionDescription(permission, locale)}`
+        ).join(" · ")));
+      }
       const actions = element("div", "installed-module-actions");
+      const managePermissions = element("button", "secondary-button", locale === "es" ? "Permisos" : "Permissions");
+      managePermissions.type = "button";
+      managePermissions.disabled = installed.manifest.permissions.length === 0;
+      managePermissions.addEventListener("click", async () => {
+        const updated = new Set(installed.grantedPermissions ?? []);
+        for (const permission of installed.manifest.permissions) {
+          const currentlyGranted = updated.has(permission);
+          if (window.confirm(consentPrompt(permission, locale, currentlyGranted))) {
+            if (currentlyGranted) updated.delete(permission);
+            else updated.add(permission);
+          }
+        }
+        installed.grantedPermissions = installed.manifest.permissions.filter((permission) => updated.has(permission));
+        try {
+          await saveInstalled(installed);
+          status.textContent = locale === "es"
+            ? "Preferencias de permisos guardadas. Estas concesiones aún no habilitan acceso a ubicación, calendario o Google."
+            : "Permission choices saved. These grants do not yet enable access to location, calendar, or Google.";
+          await renderList();
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : String(error);
+        }
+      });
       const launch = element("button", "primary-button", locale === "es" ? "Ejecutar" : "Launch");
       launch.type = "button";
       const remove = element("button", "secondary-button", locale === "es" ? "Desinstalar" : "Uninstall");
@@ -649,13 +802,14 @@ export async function initModuleInstaller(locale: string): Promise<void> {
         if (!window.confirm(locale === "es" ? `¿Desinstalar ${installed.manifest.name}?` : `Uninstall ${installed.manifest.name}?`)) return;
         try {
           await removeInstalled(installed.id);
+          window.dispatchEvent(new CustomEvent("moddash:modules-changed"));
           status.textContent = locale === "es" ? "Módulo desinstalado." : "Module uninstalled.";
           await renderList();
         } catch (error) {
           status.textContent = error instanceof Error ? error.message : String(error);
         }
       });
-      actions.append(launch, remove);
+      actions.append(managePermissions, launch, remove);
       card.append(details, actions, frameContainer);
       list.append(card);
     }
@@ -663,7 +817,7 @@ export async function initModuleInstaller(locale: string): Promise<void> {
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const file = fileInput.files?.[0];
+    const file = selectedNativeFile ?? fileInput.files?.[0] ?? null;
     if (!file) {
       status.textContent = locale === "es" ? "Selecciona un archivo ZIP primero." : "Choose a ZIP file first.";
       return;
@@ -675,11 +829,21 @@ export async function initModuleInstaller(locale: string): Promise<void> {
       const manifestBytes = files.get("manifest.json");
       if (!manifestBytes) throw new InstallError("manifest.json must be at the module root.");
       const manifest = validateManifest(manifestBytes, files);
+      const grantedPermissions: string[] = [];
+      for (const permission of manifest.permissions) {
+        if (window.confirm(consentPrompt(permission, locale, false))) grantedPermissions.push(permission);
+      }
       const packageFiles: PackageFile[] = [...files.entries()].map(([path, content]) => ({
         path,
         bytes: content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength) as ArrayBuffer
       }));
-      const installed: InstalledModule = { id: manifest.id, manifest, files: packageFiles, installedAt: Date.now() };
+      const installed: InstalledModule = {
+        id: manifest.id,
+        manifest,
+        files: packageFiles,
+        installedAt: Date.now(),
+        grantedPermissions
+      };
       const previous = (await listInstalled()).find((item) => item.id === manifest.id);
       if (previous && !window.confirm(locale === "es"
         ? `Ya existe ${manifest.id}. ¿Reemplazar la versión ${previous.manifest.version} por ${manifest.version}?`
@@ -688,10 +852,13 @@ export async function initModuleInstaller(locale: string): Promise<void> {
         return;
       }
       await saveInstalled(installed);
+      window.dispatchEvent(new CustomEvent("moddash:modules-changed"));
       status.textContent = locale === "es"
-        ? `Instalado: ${manifest.name} v${manifest.version}. Pulsa «Ejecutar» para abrirlo. No se ejecutó código durante la validación.`
-        : `Installed: ${manifest.name} v${manifest.version}. Select Launch to open it. No code was executed during validation.`;
+        ? `Instalado: ${manifest.name} v${manifest.version}. Pulsa «Ejecutar» para abrirlo. Se guardaron ${grantedPermissions.length} permisos concedidos; las API de dispositivo aún no están conectadas.`
+        : `Installed: ${manifest.name} v${manifest.version}. Select Launch to open it. Saved ${grantedPermissions.length} permission grants; device APIs are not connected yet.`;
       fileInput.value = "";
+      selectedNativeFile = null;
+      selectedFileLabel.textContent = locale === "es" ? "Ningún archivo seleccionado." : "No file selected.";
       await renderList();
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : String(error);

@@ -87,8 +87,13 @@ Only request identifiers already recognized by the host specification. The initi
 - `network:limited`
 - `clipboard:read`
 - `clipboard:write`
+- `location:coarse`
+- `location:precise`
+- `calendar:read`
+- `calendar:write`
+- `account:google`
 
-These identifiers describe intended future capabilities; they do **not** mean those capabilities are implemented or enforceable today. Do not request a permission unless the module genuinely needs it. Unknown permission identifiers should be rejected by a conforming installer.
+The installer now records per-module consent decisions for these identifiers and exposes a permission-management control. **This is only the consent registry milestone:** location, calendar, Google OAuth, and the other privileged host APIs are not connected to modules yet. A saved grant does not provide data access. The future host API must check the current grant on every request and fail closed after revocation. Do not request a permission unless the module genuinely needs it. Unknown permission identifiers are rejected.
 
 ## 6. User interface and accessibility
 

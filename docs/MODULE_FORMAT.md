@@ -47,7 +47,8 @@ Schema v1 rejects unknown fields. Additions that change this contract require a 
 - Canonicalize every path and reject absolute paths, `..` traversal, backslashes, symlinks and paths escaping the destination.
 - Enforce compressed and uncompressed size limits, file-count limits and per-file limits before extraction.
 - Reject duplicate paths, case-colliding paths, invalid UTF-8/JSON, unsupported API versions and unknown manifest fields.
-- Validate permissions against the host's allowlist and obtain user consent where required.
+- Validate permissions against the host's allowlist and record per-module user consent. The current prototype stores consent decisions only; it does not expose device, calendar, Google account, clipboard, storage or notification APIs to module code.
+- Never treat a stored grant as authorization to bypass a future host API. Every privileged request must be checked against the current grant, and revocation must take effect immediately or stop the module.
 - Never execute code during download, validation or installation.
 - Install into app-managed storage and use a sandboxed runtime with explicit message passing.
 - Do not trust a manifest's claimed identity or hash without verification against an independent trust source.

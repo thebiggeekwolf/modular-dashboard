@@ -49,7 +49,12 @@
           "media:read",
           "network:limited",
           "clipboard:read",
-          "clipboard:write"
+          "clipboard:write",
+          "location:coarse",
+          "location:precise",
+          "calendar:read",
+          "calendar:write",
+          "account:google"
         ]
       }
     },

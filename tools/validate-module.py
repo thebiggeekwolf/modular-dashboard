@@ -27,6 +27,11 @@ ALLOWED_PERMISSIONS = {
     "network:limited",
     "clipboard:read",
     "clipboard:write",
+    "location:coarse",
+    "location:precise",
+    "calendar:read",
+    "calendar:write",
+    "account:google",
 }
 REQUIRED_FIELDS = {
     "schemaVersion", "id", "name", "description", "version", "author",

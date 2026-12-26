@@ -53,6 +53,25 @@ class ValidatorTests(unittest.TestCase):
             result = self.run_validator(archive_path)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_accepts_declared_location_and_calendar_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = Path(tmp) / "module"
+            manifest = dict(BASE_MANIFEST, permissions=["location:coarse", "calendar:read"])
+            self.make_module(module, manifest)
+            result = self.run_validator(module)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertIn("location:coarse", result.stdout)
+            self.assertIn("calendar:read", result.stdout)
+
+    def test_rejects_unknown_permission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = Path(tmp) / "module"
+            manifest = dict(BASE_MANIFEST, permissions=["location:everything"])
+            self.make_module(module, manifest)
+            result = self.run_validator(module)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unsupported permissions", result.stderr)
+
     def test_rejects_unknown_manifest_field(self):
         with tempfile.TemporaryDirectory() as tmp:
             module = Path(tmp) / "module"

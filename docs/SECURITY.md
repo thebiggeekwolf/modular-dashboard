@@ -8,7 +8,7 @@ A module can be buggy, compromised or intentionally malicious. It may attempt to
 
 1. Validate ZIP structure, paths, sizes, file counts, manifest schema and API compatibility.
 2. Keep module code isolated from host code and other modules.
-3. Use explicit permission grants and deny by default.
+3. Use explicit permission grants and deny by default. The current prototype can persist user consent decisions, but must not expose privileged data until a mediated host API exists.
 4. Expose only narrow, documented APIs through validated message passing.
 5. Do not pass secrets, unrestricted filesystem access or raw native bridge objects to modules.
 6. Make permissions visible and revocable; explain that revocation may require stopping a module.
