@@ -27,15 +27,18 @@ class NativeHttpBridgeIntegrationTests(unittest.TestCase):
         self.assertIn('"REDIRECT_DENIED"', source)
         self.assertIn("MAX_REDIRECTS = 5", source)
 
-    def test_reminders_uses_bridge_and_declares_both_hosts(self):
+    def test_reminders_uses_bridge_and_declares_cloudflare_permissions(self):
         module = (ROOT / "modules/reminders/module.js").read_text(encoding="utf-8")
         manifest = json.loads((ROOT / "modules/reminders/manifest.json").read_text(encoding="utf-8"))
-        self.assertIn("window.modularDashboard.http.request", module)
+        self.assertIn(".http.request(options)", module)
         self.assertNotIn("fetch(", module)
-        self.assertIn("network:script.google.com", manifest["permissions"])
-        self.assertIn("network:script.googleusercontent.com", manifest["permissions"])
-        self.assertEqual("0.2.0", manifest["version"])
+        self.assertIn("network:limited", manifest["permissions"])
+        self.assertIn("storage:module", manifest["permissions"])
+        self.assertEqual("1.0.0", manifest["version"])
         self.assertEqual("0.1", manifest["moduleApiVersion"])
+        self.assertNotIn("script.google.com", module)
+        self.assertNotIn('searchParams.set("key"', module)
+        self.assertIn("Authorization:`Bearer ${state.key}`", module)
         api = (ROOT / "packages/module-api/src/index.ts").read_text(encoding="utf-8")
         self.assertIn("ModuleHttpRequestOptions", api)
         self.assertIn("protocolVersion: 1", (ROOT / "apps/mobile/src/module-installer.ts").read_text(encoding="utf-8"))

@@ -21,7 +21,8 @@
     "android:open": "npm run cap:open:android --workspace @moddash/mobile",
     "validate:module": "python3 tools/validate-module.py",
     "test:validator": "python3 -m unittest discover -s tests -p \"test_*.py\"",
-    "test:network-policy": "node --test tests/network-policy.test.mjs"
+    "test:network-policy": "node --test tests/network-policy.test.mjs",
+    "test:reminders-worker": "node --test tests/reminders-worker.test.mjs"
   },
   "engines": {
     "node": ">=20.19.0"

@@ -1,6 +1,6 @@
 # Android Native HTTP v1 verification
 
-These tests separate deterministic policy/client tests from the final deployed-service acceptance test. Passing unit tests does **not** prove that a particular Apps Script deployment is configured correctly.
+These tests separate deterministic policy/client tests from final live-service acceptance. Passing unit tests does **not** prove that a deployed Worker, D1 binding, secret, or Android permission grant is configured correctly.
 
 ## Automated tests
 
@@ -8,7 +8,9 @@ From the repository root:
 
 ```bash
 npm run test:network-policy
+npm run test:reminders-worker
 npm run test:validator
+python3 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 With Android Studio/SDK and the project's supported JDK installed:
@@ -18,16 +20,17 @@ cd apps/mobile/android
 ./gradlew testDebugUnitTest
 ```
 
-The Node tests cover granted GET/POST options, missing/revoked grants, exact host matching, deceptive hostnames, non-HTTPS URLs, unauthorized ports, redirect-target policy, legacy permission behavior, unsafe headers, request correlation, and malformed JSON parsing. The JUnit tests use a fake `HttpURLConnection` to cover authorized GET/POST transport, exact-host denial, protocol/port denial, allowed and blocked redirects, timeout/offline errors, and HTTP error statuses without making live network calls.
+The Node tests cover native network policy, permission enforcement, and the Worker API's bearer-key check, health endpoint, CRUD actions, validation, and CORS preflight. The JUnit tests use a fake `HttpURLConnection` to cover native transport and redirects without making live network calls.
 
 ## Manual Android acceptance test
 
-1. Build and install the app:
+1. Configure and deploy the backend by following `cloudflare/reminders-worker/README.md`. Keep the API key private.
+2. Build and install the app:
 
    ```bash
-   cd ~/modular-dashboard
    npm run typecheck
    npm run test:network-policy
+   npm run test:reminders-worker
    npm run test:validator
    npm run android:sync
    cd apps/mobile/android
@@ -35,14 +38,13 @@ The Node tests cover granted GET/POST options, missing/revoked grants, exact hos
    adb install -r app/build/outputs/apk/debug/app-debug.apk
    ```
 
-2. Install the updated `reminders-native-http-v0.2.0.zip` through the dashboard installer. In the consent prompt, grant both `network:script.google.com` and `network:script.googleusercontent.com`.
-3. Open Reminders, configure the deployed Apps Script `/exec` endpoint and optional shared key, then Save and Refresh. Confirm the sample reminder list loads.
-4. Add a temporary reminder, edit it, mark it complete, and delete it. Confirm every change succeeds and the deployed Google Doc changes as expected. Do not use a real access key in screen recordings or logs.
-5. In module Permissions, revoke `network:script.googleusercontent.com` while retaining the script.google.com grant. Reopen/relaunch Reminders and confirm a redirect to the ungranted host fails with a permission/redirect diagnostic. Restore the grant and confirm synchronization works again.
-6. Revoke `network:script.google.com` and confirm the initial request is denied before a native connection is opened. Restore the grant afterward.
-7. If possible, use a test deployment that returns an HTTP error, malformed JSON, or a redirect to an ungranted HTTPS host. Confirm the module shows a safe diagnostic and never reports a failed write as successful.
-8. Repeat GET and POST while airplane mode is enabled or network connectivity is interrupted. Confirm a timeout/network error appears and no shared key is printed.
+3. Install `modules/reminders-cloudflare-v1.0.0.zip`. Grant `network:limited` and `storage:module` only after reviewing the module code and accepting those permissions.
+4. Open Reminders Settings. Paste the deployed Worker origin (without `/api/...`) and the API key configured as `REMINDERS_API_KEY`. Select **Test connection**, then **Save settings**.
+5. Confirm the list loads. Create, edit, complete, and delete a temporary reminder; refresh and reopen the module to verify the data persists in D1. The endpoint should persist locally; the API key must be re-entered when the module is reopened.
+6. Revoke `network:limited` and confirm requests are denied. Restore the grant and confirm requests work again. Revoke `storage:module` and confirm the module cannot persist settings.
+7. Test an incorrect key and an incorrect Worker origin. Confirm the module displays a safe failure and never reports a failed write as successful. Do not use a real access key in screen recordings or logs.
+8. Repeat a GET and POST while offline. Confirm a timeout/network error appears and no key is printed.
 
 ## Limitations
 
-The automated tests cannot verify the actual Apps Script deployment, its authorization model, Google-issued redirect URLs, document writes, or device WebView behavior. Those require the manual test on the target Android device. Native HTTP API v1 has no cancellation API; revocation blocks subsequent requests, but an in-flight request may complete.
+Automated tests use a fake D1 implementation and cannot verify the deployed Cloudflare account, live D1 binding, Worker secret, or Android WebView behavior. Those require manual testing on the target device. The module currently uses the broad `network:limited` permission because the deployed Worker hostname is configurable; a hostname-specific permission would be preferable once the endpoint has a fixed domain. Native HTTP API v1 has no cancellation API, so revocation blocks subsequent requests but an in-flight request may complete.
