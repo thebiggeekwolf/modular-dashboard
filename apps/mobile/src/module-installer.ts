@@ -1087,7 +1087,7 @@ function attachModuleLocationBridge(frame: HTMLIFrameElement, modulePackage: Ins
       activeHttpRequestIds.add(requestId);
       try {
         if (!Capacitor.isNativePlatform()) {
-          const error = Object.assign(new Error("Native HTTPS requests are available only in the Android app."), { code: "UNSUPPORTED_PLATFORM" });
+          const error = Object.assign(new Error("Native HTTPS requests are available only in the iOS or Android app."), { code: "UNSUPPORTED_PLATFORM" });
           throw error;
         }
         const policy = await currentNetworkPolicy(modulePackage);
@@ -1128,7 +1128,7 @@ function attachModuleLocationBridge(frame: HTMLIFrameElement, modulePackage: Ins
       return;
     }
     if (!Capacitor.isNativePlatform()) {
-      respond(false, undefined, locale === "es" ? "La ubicación solo está disponible en la aplicación Android." : "Location access is only available in the Android app.", "UNSUPPORTED_PLATFORM");
+      respond(false, undefined, locale === "es" ? "La ubicación solo está disponible en la aplicación móvil." : "Location access is only available in the mobile app.", "UNSUPPORTED_PLATFORM");
       return;
     }
 
@@ -1139,12 +1139,12 @@ function attachModuleLocationBridge(frame: HTMLIFrameElement, modulePackage: Ins
       if (accuracy === "precise" && !permission.fineGranted) {
         if (permission.coarseGranted && coarseAllowed) accuracy = "coarse";
         else {
-          respond(false, undefined, locale === "es" ? "Android no concedió la ubicación precisa." : "Android did not grant precise location.", "PERMISSION_DENIED");
+          respond(false, undefined, locale === "es" ? "El sistema no concedió la ubicación precisa." : "The device did not grant precise location.", "PERMISSION_DENIED");
           return;
         }
       }
       if (accuracy === "coarse" && !permission.coarseGranted && !permission.fineGranted) {
-        respond(false, undefined, locale === "es" ? "Android no concedió el permiso de ubicación." : "Android location permission was not granted.", "PERMISSION_DENIED");
+        respond(false, undefined, locale === "es" ? "El sistema no concedió el permiso de ubicación." : "The device location permission was not granted.", "PERMISSION_DENIED");
         return;
       }
       const location = await NativePermissions.getCurrentLocation({ accuracy });
@@ -1253,14 +1253,14 @@ export async function initModuleInstaller(locale: string, dashboardHandler?: Das
     nativePickButton.disabled = true;
     selectedNativeFile = null;
     selectedFileLabel.textContent = locale === "es" ? "Abriendo selector de archivos…" : "Opening file picker…";
-    status.textContent = locale === "es" ? "Esperando el selector de archivos de Android…" : "Waiting for Android file picker…";
+    status.textContent = locale === "es" ? "Esperando el selector de archivos…" : "Waiting for the file picker…";
     try {
       const picked = await NativeZipPicker.pickZip();
       const binary = atob(picked.data);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      if (bytes.byteLength === 0) throw new InstallError("Android returned an empty file (0 bytes).");
-      // Some Android document providers expose an opaque ID (for example, "msf:1000089915")
+      if (bytes.byteLength === 0) throw new InstallError("The device returned an empty file (0 bytes).");
+      // Some document providers expose an opaque ID (for example, "msf:1000089915")
       // as DISPLAY_NAME instead of the real filename. The ZIP parser validates the actual bytes,
       // so use a neutral .zip filename when the provider does not supply a usable ZIP name.
       const displayName = picked.name && picked.name.toLowerCase().endsWith(".zip")
@@ -1458,7 +1458,7 @@ export async function initModuleInstaller(locale: string, dashboardHandler?: Das
 
       const requestsPreciseLocation = grantedPermissions.includes("location:precise");
       const requestsCoarseLocation = grantedPermissions.includes("location:coarse");
-      let androidLocationNote = "";
+      let locationPermissionNote = "";
       if (Capacitor.isNativePlatform() && (requestsCoarseLocation || requestsPreciseLocation)) {
         try {
           const result = await NativePermissions.requestLocation({
@@ -1469,32 +1469,32 @@ export async function initModuleInstaller(locale: string, dashboardHandler?: Das
             : result.coarseGranted;
           if (requestsPreciseLocation && !result.fineGranted && result.coarseGranted) {
             const openSettings = window.confirm(locale === "es"
-              ? "Android solo concedió ubicación aproximada. ¿Quieres abrir los ajustes de Modular Dashboard para intentar habilitar la ubicación precisa?"
-              : "Android granted approximate location only. Open Modular Dashboard settings to try enabling precise location?");
+              ? "El sistema solo concedió ubicación aproximada. ¿Quieres abrir los ajustes de Modular Dashboard para intentar habilitar la ubicación precisa?"
+              : "The device granted approximate location only. Open Modular Dashboard settings to try enabling precise location?");
             if (openSettings) await NativePermissions.openAppSettings();
-            androidLocationNote = locale === "es"
-              ? " Android solo concedió ubicación aproximada."
-              : " Android granted approximate location only.";
+            locationPermissionNote = locale === "es"
+              ? " El sistema solo concedió ubicación aproximada."
+              : " The device granted approximate location only.";
           } else if (!requiredLocationGranted) {
             const openSettings = window.confirm(locale === "es"
-              ? "Android no concedió el permiso de ubicación solicitado. ¿Quieres abrir los ajustes de Modular Dashboard para revisarlo?"
-              : "Android did not grant the requested location permission. Open Modular Dashboard settings to review it?");
+              ? "El sistema no concedió el permiso de ubicación solicitado. ¿Quieres abrir los ajustes de Modular Dashboard para revisarlo?"
+              : "The device did not grant the requested location permission. Open Modular Dashboard settings to review it?");
             if (openSettings) await NativePermissions.openAppSettings();
-            androidLocationNote = locale === "es"
-              ? " El permiso de Android para ubicación no está concedido; puedes cambiarlo en los ajustes de la aplicación."
-              : " Android location permission is not granted; you can change it in the app settings.";
+            locationPermissionNote = locale === "es"
+              ? " El permiso de ubicación no está concedido; puedes cambiarlo en los ajustes de la aplicación."
+              : " Location permission is not granted; you can change it in the app settings.";
           }
         } catch {
-          androidLocationNote = locale === "es"
-            ? " No se pudo completar la solicitud de permiso de Android."
-            : " The Android permission request could not be completed.";
+          locationPermissionNote = locale === "es"
+            ? " No se pudo completar la solicitud de permiso de ubicación."
+            : " The location permission request could not be completed.";
         }
       }
       await saveInstalled(installed);
       window.dispatchEvent(new CustomEvent("moddash:modules-changed"));
       status.textContent = locale === "es"
-        ? `Instalado: ${manifest.name} v${manifest.version}. Pulsa «Ejecutar» para abrirlo. Se guardaron ${grantedPermissions.length} permisos concedidos; el almacenamiento persistente está disponible cuando se concede storage:module.${androidLocationNote}`
-        : `Installed: ${manifest.name} v${manifest.version}. Select Launch to open it. Saved ${grantedPermissions.length} permission grants; persistent storage is available when storage:module is granted.${androidLocationNote}`;
+        ? `Instalado: ${manifest.name} v${manifest.version}. Pulsa «Ejecutar» para abrirlo. Se guardaron ${grantedPermissions.length} permisos concedidos; el almacenamiento persistente está disponible cuando se concede storage:module.${locationPermissionNote}`
+        : `Installed: ${manifest.name} v${manifest.version}. Select Launch to open it. Saved ${grantedPermissions.length} permission grants; persistent storage is available when storage:module is granted.${locationPermissionNote}`;
       fileInput.value = "";
       selectedNativeFile = null;
       selectedFileLabel.textContent = locale === "es" ? "Ningún archivo seleccionado." : "No file selected.";
