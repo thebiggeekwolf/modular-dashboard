@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Publish a module · Modular Dashboard App Store</title>
+  <link rel="stylesheet" href="/store.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="Modular Dashboard App Store home"><span class="brand-mark">M</span><span><strong>Modular Dashboard</strong><small>App Store / Publisher</small></span></a>
+    <a class="button secondary" href="/">View catalog</a>
+  </header>
+  <main class="page-shell narrow">
+    <section class="hero compact"><p class="eyebrow">PUBLISHING / ADMIN</p><h1>Publish a module</h1><p>Upload a module ZIP and the metadata shown in the public catalog. The admin token is used only for this session and is not saved by this page.</p></section>
+    <form id="publish-form" class="panel">
+      <label>Admin token<input id="admin-token" type="password" autocomplete="current-password" minlength="32" required></label>
+      <div class="form-grid">
+        <label>Module ID<input id="module-id" name="id" pattern="[a-z0-9]+([.-][a-z0-9]+)+" maxlength="160" placeholder="example.weather" required></label>
+        <label>Version<input id="module-version" name="version" pattern="(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[A-Za-z0-9.-]+)?(\+[A-Za-z0-9.-]+)?" placeholder="1.0.0" required></label>
+      </div>
+      <label>Display name<input id="module-name" name="name" maxlength="100" required></label>
+      <label>Author<input id="module-author" name="author" maxlength="100" placeholder="The Big Geek Wolf Project"></label>
+      <label>Description<textarea id="module-description" name="description" maxlength="1000" rows="3"></textarea></label>
+      <label>Module ZIP (maximum 30 MiB)<input id="module-package" name="package" type="file" accept=".zip,application/zip,application/x-zip-compressed" required></label>
+      <p class="hint">Use the exact module ID and version from the package's <code>manifest.json</code>. The mobile installer will validate the actual ZIP and request permissions before installation.</p>
+      <button id="publish-button" class="button primary" type="submit">Upload and publish</button>
+      <p id="publish-status" class="status" role="status" aria-live="polite">Uploads require an administrator token.</p>
+    </form>
+  </main>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Modular Dashboard App Store</title>
+  <link rel="stylesheet" href="/store.css">
+  <script src="/store.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="Modular Dashboard App Store home"><span class="brand-mark">M</span><span><strong>Modular Dashboard</strong><small>App Store</small></span></a>
+    <a class="button secondary" href="/admin">Publish a module</a>
+  </header>
+  <main class="page-shell">
+    <section class="hero">
+      <p class="eyebrow">MODULES / COMMUNITY</p>
+      <h1>Make your dashboard yours.</h1>
+      <p>Browse installable modules for Modular Dashboard. To install a module in the Android app, open Settings → Install a module → App Store and enter this store's HTTPS address.</p>
+    </section>
+    <section class="catalog-section">
+      <div class="section-heading"><div><p class="eyebrow">THE CATALOG</p><h2>Available modules</h2></div><button id="refresh-catalog" class="button secondary" type="button">Refresh</button></div>
+      <p id="catalog-status" class="status" role="status" aria-live="polite">Loading catalog…</p>
+      <div id="catalog" class="catalog-grid"></div>
+    </section>
+    <footer>Packages are validated by Modular Dashboard before installation. Publication does not imply security certification.</footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,25 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "modular-dashboard-app-store",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-28",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/admin", "/admin/*"]
+  },
+  "r2_buckets": [
+    {
+      "binding": "APP_STORE_BUCKET",
+      "bucket_name": "modular-dashboard-app-store"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "APP_STORE_DB",
+      "database_name": "modular-dashboard-app-store",
+      "database_id": "f4587c5c-65ee-49a4-9519-a7dfa74226ff",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

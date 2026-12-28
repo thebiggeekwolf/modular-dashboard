@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>Reminders</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<main class="app" aria-live="polite">
+  <header class="top"><div><p class="eyebrow" id="eyebrow">YOUR TASKS</p><h1 id="title">Reminders</h1></div><button id="settings-toggle" class="icon-button" type="button" aria-label="Settings" title="Settings">⚙</button></header>
+  <section id="settings" class="settings" hidden>
+    <h2 id="settings-title">Connection settings</h2>
+    <label for="endpoint" id="endpoint-label">Cloudflare Worker API base URL</label><input id="endpoint" type="url" inputmode="url" autocomplete="url" placeholder="https://your-worker.your-subdomain.workers.dev">
+    <label for="access-key" id="key-label">API access key</label><input id="access-key" type="password" autocomplete="off" placeholder="Paste your API key">
+    <p class="hint" id="settings-hint">The endpoint is saved on this device. The key stays in memory for this session and must be entered again after reopening the module.</p>
+    <div class="actions"><button id="save-settings" class="primary" type="button">Save settings</button><button id="test-connection" class="secondary" type="button">Test connection</button><button id="cancel-settings" class="secondary" type="button">Close</button></div>
+  </section>
+  <section class="sync-row"><span id="sync-status" class="status">Configure your API endpoint and key</span><button id="refresh" class="secondary" type="button">Refresh</button></section>
+  <form id="reminder-form" class="editor"><input id="reminder-id" type="hidden"><label for="reminder-title" id="reminder-title-label">Reminder</label><input id="reminder-title" maxlength="180" required placeholder="What do you need to remember?"><label for="reminder-date" id="reminder-date-label">Due date (optional)</label><input id="reminder-date" type="date"><label for="reminder-notes" id="reminder-notes-label">Notes (optional)</label><textarea id="reminder-notes" rows="2" maxlength="1200" placeholder="Additional details"></textarea><div class="actions"><button id="submit-reminder" class="primary" type="submit">Add reminder</button><button id="cancel-edit" class="secondary" type="button" hidden>Cancel edit</button></div></form>
+  <section class="list-section"><div class="list-heading"><h2 id="list-title">Your reminders</h2><span id="count" class="count">0</span></div><ul id="reminders-list" class="reminders-list"></ul><p id="empty" class="empty">No reminders loaded yet.</p></section>
+  <footer><span id="footer-note">Reminders are stored in your configured Cloudflare D1 database.</span></footer>
+</main><script src="module.js" defer></script>
+</body></html>

@@ -1,0 +1,38 @@
+/* App Store controls are scoped to the module installer. */
+.app-store-panel {
+  display: grid;
+  gap: 0.8rem;
+  margin-block: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.28));
+  border-radius: 1rem;
+  background: var(--panel-background, rgba(128, 128, 128, 0.05));
+}
+.app-store-heading h3 { margin: 0 0 0.35rem; }
+.app-store-heading p, .app-store-status, .app-store-module-meta, .app-store-module-description {
+  margin: 0.25rem 0;
+  color: var(--muted-text, inherit);
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+.app-store-controls { display: flex; align-items: end; gap: 0.65rem; flex-wrap: wrap; }
+.app-store-url-label { display: grid; gap: 0.35rem; flex: 1 1 16rem; font-size: 0.9rem; font-weight: 600; }
+.app-store-url-input {
+  width: 100%; min-width: 0; box-sizing: border-box; padding: 0.7rem 0.75rem;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.4)); border-radius: 0.65rem;
+  background: var(--input-background, transparent); color: inherit; font: inherit;
+}
+.app-store-list { display: grid; gap: 0.65rem; }
+.app-store-module-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 0.85rem; border: 1px solid var(--border-color, rgba(128, 128, 128, 0.25)); border-radius: 0.75rem;
+}
+.app-store-module-details { min-width: 0; }
+.app-store-module-details h4 { margin: 0 0 0.2rem; overflow-wrap: anywhere; }
+.app-store-module-description { overflow-wrap: anywhere; }
+.app-store-module-card button { flex: 0 0 auto; }
+@media (max-width: 520px) {
+  .app-store-module-card { align-items: stretch; flex-direction: column; }
+  .app-store-module-card button { width: 100%; }
+  .app-store-controls > button { width: 100%; }
+}

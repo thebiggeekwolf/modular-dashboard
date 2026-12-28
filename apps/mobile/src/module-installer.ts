@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import "./app-store.css";
 import { deriveNetworkPolicy, networkPermissionHostname, sanitizeHttpRequest, settleHttpResponse } from "./network-policy.js";
 
 interface NativeZipPickerResult { name: string; mimeType: string; size: number; data: string; }
@@ -68,6 +69,8 @@ const MODULE_PERMISSIONS_STORE = "module-permissions";
 const MAX_STORAGE_KEY_LENGTH = 200;
 const MAX_STORAGE_VALUE_BYTES = 256 * 1024;
 const MAX_STORAGE_KEYS_PER_MODULE = 1000;
+const APP_STORE_URL_KEY = "moddash-app-store-url";
+const APP_STORE_MAX_DOWNLOAD_BYTES = MAX_ARCHIVE_BYTES;
 
 const ALLOWED_PERMISSIONS = new Set([
   "storage:module",
@@ -1221,6 +1224,36 @@ export async function initModuleInstaller(locale: string): Promise<void> {
   form.append(fileLabel, nativePickButton, selectedFileLabel, installButton);
   root.append(form);
 
+  const appStorePanel = element("section", "app-store-panel");
+  const appStoreHeading = element("div", "app-store-heading");
+  appStoreHeading.append(element("h3", "", locale === "es" ? "App Store" : "App Store"));
+  appStoreHeading.append(element("p", "", locale === "es"
+    ? "Explora e instala módulos publicados desde una tienda HTTPS. Los paquetes se validan localmente antes de instalarse."
+    : "Browse and install modules published to an HTTPS store. Packages are validated locally before installation."));
+  appStorePanel.append(appStoreHeading);
+  const appStoreControls = element("div", "app-store-controls");
+  const appStoreUrlLabel = element("label", "app-store-url-label", locale === "es" ? "URL de la tienda" : "Store URL");
+  const appStoreUrlInput = element("input", "app-store-url-input");
+  appStoreUrlInput.type = "url";
+  appStoreUrlInput.inputMode = "url";
+  appStoreUrlInput.autocomplete = "off";
+  appStoreUrlInput.placeholder = "https://your-app-store.workers.dev";
+  appStoreUrlInput.value = (() => { try { return localStorage.getItem(APP_STORE_URL_KEY) ?? ""; } catch { return ""; } })();
+  appStoreUrlLabel.append(appStoreUrlInput);
+  const appStoreLoadButton = element("button", "secondary-button", locale === "es" ? "Cargar catálogo" : "Load catalog");
+  appStoreLoadButton.type = "button";
+  appStoreControls.append(appStoreUrlLabel, appStoreLoadButton);
+  appStorePanel.append(appStoreControls);
+  const appStoreStatus = element("p", "app-store-status", locale === "es"
+    ? "Introduce la URL de tu App Store de Cloudflare y carga el catálogo."
+    : "Enter your Cloudflare App Store URL and load its catalog.");
+  appStoreStatus.setAttribute("role", "status");
+  appStoreStatus.setAttribute("aria-live", "polite");
+  appStorePanel.append(appStoreStatus);
+  const appStoreList = element("div", "app-store-list");
+  appStorePanel.append(appStoreList);
+  root.append(appStorePanel);
+
   const status = element("p", "module-install-status", locale === "es"
     ? "Los permisos se revisan por separado. El almacenamiento privado persistente está disponible cuando concedes storage:module; otras API pueden no estar conectadas todavía. La instalación no certifica que el código sea confiable."
     : "Permissions are reviewed individually. Private persistent storage is available when you grant storage:module; other APIs may not be connected yet. Installation does not certify that code is trustworthy.");
@@ -1324,20 +1357,23 @@ export async function initModuleInstaller(locale: string): Promise<void> {
     }
   };
 
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const file = selectedNativeFile ?? fileInput.files?.[0] ?? null;
-    if (!file) {
-      status.textContent = locale === "es" ? "Selecciona un archivo ZIP primero." : "Choose a ZIP file first.";
-      return;
-    }
+  const installArchive = async (file: File, expected?: { id: string; version: string }): Promise<void> => {
     installButton.disabled = true;
+    appStoreLoadButton.disabled = true;
     status.textContent = locale === "es" ? "Analizando el paquete…" : "Inspecting package…";
     try {
+      if (file.size <= 0 || file.size > MAX_ARCHIVE_BYTES) {
+        throw new InstallError(locale === "es" ? "El ZIP está vacío o supera el límite de 30 MiB." : "The ZIP is empty or exceeds the 30 MiB limit.");
+      }
       const files = await readZipPackage(file);
       const manifestBytes = files.get("manifest.json");
       if (!manifestBytes) throw new InstallError("manifest.json must be at the module root.");
       const manifest = validateManifest(manifestBytes, files);
+      if (expected && (manifest.id !== expected.id || manifest.version !== expected.version)) {
+        throw new InstallError(locale === "es"
+          ? `El manifiesto del ZIP (${manifest.id} v${manifest.version}) no coincide con la entrada de la tienda (${expected.id} v${expected.version}).`
+          : `The ZIP manifest (${manifest.id} v${manifest.version}) does not match the store entry (${expected.id} v${expected.version}).`);
+      }
       const grantedPermissions: string[] = [];
       for (const permission of manifest.permissions) {
         if (window.confirm(consentPrompt(permission, locale, false))) grantedPermissions.push(permission);
@@ -1361,8 +1397,6 @@ export async function initModuleInstaller(locale: string): Promise<void> {
         return;
       }
 
-      // Module consent and Android runtime permission are separate grants.
-      // Ask Android only when the user has consented to a location capability.
       const requestsPreciseLocation = grantedPermissions.includes("location:precise");
       const requestsCoarseLocation = grantedPermissions.includes("location:coarse");
       let androidLocationNote = "";
@@ -1410,8 +1444,117 @@ export async function initModuleInstaller(locale: string): Promise<void> {
       status.textContent = error instanceof Error ? error.message : String(error);
     } finally {
       installButton.disabled = false;
+      appStoreLoadButton.disabled = false;
     }
+  };
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const file = selectedNativeFile ?? fileInput.files?.[0] ?? null;
+    if (!file) {
+      status.textContent = locale === "es" ? "Selecciona un archivo ZIP primero." : "Choose a ZIP file first.";
+      return;
+    }
+    await installArchive(file);
   });
+
+  const normalizeStoreUrl = (raw: string): string => {
+    let url: URL;
+    try { url = new URL(raw.trim()); }
+    catch { throw new InstallError(locale === "es" ? "La URL de la tienda no es válida." : "The store URL is invalid."); }
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) {
+      throw new InstallError(locale === "es"
+        ? "Usa una URL HTTPS de origen, sin ruta, credenciales, consulta ni fragmento."
+        : "Use an HTTPS origin URL without a path, credentials, query, or fragment.");
+    }
+    return url.origin;
+  };
+
+  const loadAppStore = async (): Promise<void> => {
+    appStoreLoadButton.disabled = true;
+    appStoreList.replaceChildren();
+    try {
+      const baseUrl = normalizeStoreUrl(appStoreUrlInput.value);
+      try { localStorage.setItem(APP_STORE_URL_KEY, baseUrl); } catch { /* Store URL can be re-entered if persistence is unavailable. */ }
+      appStoreStatus.textContent = locale === "es" ? "Cargando catálogo…" : "Loading catalog…";
+      const response = await fetch(`${baseUrl}/api/catalog`, {
+        method: "GET", headers: { Accept: "application/json" },
+        credentials: "omit", cache: "no-store", redirect: "error"
+      });
+      if (!response.ok) throw new InstallError(`Catalog request failed with HTTP ${response.status}.`);
+      const catalog: unknown = await response.json();
+      if (!catalog || typeof catalog !== "object" || (catalog as { ok?: unknown }).ok !== true || !Array.isArray((catalog as { modules?: unknown }).modules)) {
+        throw new InstallError(locale === "es" ? "La respuesta del catálogo no tiene un formato válido." : "The catalog response has an invalid format.");
+      }
+      const modules = (catalog as { modules: unknown[] }).modules;
+      if (modules.length === 0) {
+        appStoreStatus.textContent = locale === "es" ? "La tienda aún no tiene módulos publicados." : "No modules have been published to this store yet.";
+        return;
+      }
+      let rendered = 0;
+      for (const entry of modules) {
+        if (!entry || typeof entry !== "object") continue;
+        const item = entry as Record<string, unknown>;
+        const id = typeof item.id === "string" ? item.id : "";
+        const version = typeof item.version === "string" ? item.version : "";
+        const name = typeof item.name === "string" ? item.name : id;
+        const author = typeof item.author === "string" ? item.author : "";
+        const description = typeof item.description === "string" ? item.description : "";
+        const sha256 = typeof item.sha256 === "string" ? item.sha256 : "";
+        const downloadPath = typeof item.downloadPath === "string" ? item.downloadPath : "";
+        if (!/^[a-z0-9]+(?:[.-][a-z0-9]+)+$/.test(id) || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version) || !/^[a-f0-9]{64}$/.test(sha256)) continue;
+        let downloadUrl: URL;
+        try { downloadUrl = new URL(downloadPath, `${baseUrl}/`); } catch { continue; }
+        const expectedDownloadPath = `/api/modules/${encodeURIComponent(id)}/${encodeURIComponent(version)}/download`;
+        if (downloadUrl.origin !== baseUrl || downloadUrl.pathname !== expectedDownloadPath || downloadUrl.search || downloadUrl.hash) continue;
+        const card = element("article", "app-store-module-card");
+        const details = element("div", "app-store-module-details");
+        details.append(element("h4", "", name));
+        details.append(element("p", "app-store-module-meta", `v${version}${author ? ` · ${author}` : ""}`));
+        details.append(element("p", "app-store-module-description", description));
+        const install = element("button", "primary-button", locale === "es" ? "Descargar e instalar" : "Download and install");
+        install.type = "button";
+        install.addEventListener("click", async () => {
+          install.disabled = true;
+          appStoreStatus.textContent = locale === "es" ? `Descargando ${name}…` : `Downloading ${name}…`;
+          try {
+            const download = await fetch(downloadUrl.toString(), {
+              method: "GET", headers: { Accept: "application/zip, application/octet-stream" },
+              credentials: "omit", cache: "no-store", redirect: "error"
+            });
+            if (!download.ok) throw new InstallError(`Package download failed with HTTP ${download.status}.`);
+            const declaredSize = Number(download.headers.get("content-length") ?? "0");
+            if (declaredSize > APP_STORE_MAX_DOWNLOAD_BYTES) throw new InstallError("The downloaded package exceeds the 30 MiB limit.");
+            const bytes = await download.arrayBuffer();
+            if (bytes.byteLength === 0 || bytes.byteLength > APP_STORE_MAX_DOWNLOAD_BYTES) throw new InstallError("The downloaded package is empty or exceeds the 30 MiB limit.");
+            const digest = await crypto.subtle.digest("SHA-256", bytes);
+            const actualHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+            if (actualHash !== sha256) throw new InstallError(locale === "es" ? "La verificación SHA-256 del paquete falló. No se instalará." : "Package SHA-256 verification failed. The package will not be installed.");
+            const file = new File([bytes], `${id}-${version}.zip`, { type: "application/zip" });
+            await installArchive(file, { id, version });
+            appStoreStatus.textContent = locale === "es" ? `Descarga completada para ${name}. Revisa el estado de instalación.` : `Download completed for ${name}. Check the installation status.`;
+          } catch (error) {
+            appStoreStatus.textContent = error instanceof Error ? error.message : String(error);
+          } finally {
+            install.disabled = false;
+          }
+        });
+        card.append(details, install);
+        appStoreList.append(card);
+        rendered++;
+      }
+      appStoreStatus.textContent = rendered
+        ? (locale === "es" ? `Se encontraron ${rendered} paquetes. La instalación volverá a validar cada ZIP.` : `Found ${rendered} package(s). Each ZIP will be validated again before installation.`)
+        : (locale === "es" ? "No se encontraron entradas de catálogo válidas." : "No valid catalog entries were found.");
+    } catch (error) {
+      appStoreStatus.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      appStoreLoadButton.disabled = false;
+    }
+  };
+  appStoreLoadButton.addEventListener("click", () => { void loadAppStore(); });
+  if (appStoreUrlInput.value.trim()) void loadAppStore();
+
 
   await renderList();
 }

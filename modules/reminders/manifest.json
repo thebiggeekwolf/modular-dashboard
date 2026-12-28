@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "org.modulardashboard.reminders",
+  "name": "Reminders",
+  "description": "Create and manage reminders using an authenticated Cloudflare Worker API and D1 database.",
+  "version": "1.0.0",
+  "author": "The Big Geek Wolf Project",
+  "entry": "index.html",
+  "minHostVersion": "0.1.0",
+  "moduleApiVersion": "0.1",
+  "permissions": ["network:limited", "storage:module"],
+  "defaultDimensions": {"width": 380, "height": 460, "minWidth": 280, "minHeight": 300},
+  "locales": ["en", "es"]
+}
