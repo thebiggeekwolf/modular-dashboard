@@ -20,7 +20,8 @@
     "android:sync": "npm run build:mobile && npm run cap:sync --workspace @moddash/mobile",
     "android:open": "npm run cap:open:android --workspace @moddash/mobile",
     "validate:module": "python3 tools/validate-module.py",
-    "test:validator": "python3 -m unittest discover -s tests -p \"test_*.py\""
+    "test:validator": "python3 -m unittest discover -s tests -p \"test_*.py\"",
+    "test:network-policy": "node --test tests/network-policy.test.mjs"
   },
   "engines": {
     "node": ">=20.19.0"

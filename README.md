@@ -2,7 +2,7 @@
 
 An offline-first, open-source dashboard host for mobile devices. The long-term goal is to let people arrange small, portable modules—such as clocks, galleries, notes and custom tools—inside a dashboard with clear permission and isolation boundaries.
 
-**Status:** early scaffold. The current demo includes a responsive dashboard shell, an independently loaded clock prototype in a sandboxed iframe, and English/Spanish UI strings. The production module runtime, drag/resize window manager, package installer, photo gallery, local upload service, ads and billing are not implemented yet.
+**Status:** early scaffold. The current demo includes a responsive dashboard shell, an independently loaded clock prototype in a sandboxed iframe, and English/Spanish UI strings. The current Android prototype includes a ZIP installer, permission-mediated location and private module storage APIs, and a host-enforced Native HTTP v1 bridge for explicitly granted HTTPS hosts. The drag/resize window manager, photo gallery, local upload service, ads and billing are not implemented yet.
 
 ## Principles
 
@@ -53,6 +53,8 @@ language-packs/es/           Spanish language pack
 npm run dev           # dashboard UI
 npm run dev:webui     # developer portal locally
 npm run typecheck     # TypeScript checks
+npm run test:network-policy # Native HTTP URL/permission/correlation policy tests
+npm run test:validator # Module package validator tests
 npm run build         # build all workspaces
 npm run build:mobile  # build the mobile web assets
 npm run build:webui   # build the Cloudflare Pages portal

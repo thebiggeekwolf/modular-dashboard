@@ -1,6 +1,6 @@
 # Module Authoring Guide (Draft v0.1)
 
-This guide defines the public-facing rules for creating modules for Modular Dashboard. It remains a **prototype contract**: modules run in sandboxed iframes, and only the host-mediated location API described below is currently connected. Other privileged APIs are not implemented.
+This guide defines the public-facing rules for creating modules for Modular Dashboard. It remains a **prototype contract**: modules run in sandboxed iframes. The host-mediated location, persistent module storage, and Native HTTP v1 APIs are implemented in the Android runtime. Other listed permissions may still be metadata-only until a specific host API is documented.
 
 The aim is that a module author can use ordinary HTML, CSS and JavaScript, package the files as a ZIP, and later install it without changing the host application.
 
@@ -75,7 +75,7 @@ Treat every third-party module as untrusted, including modules from a public rep
 - Do not include executable code in a module's images, translation files or manifest.
 - Never claim a requested permission is already granted. Permission prompts and enforcement must come from the host.
 
-The current iframe is a useful isolation boundary, but it is not a complete security guarantee. Browser/WebView behavior, origin configuration and future host bridges matter. The host must not expose unrestricted native APIs to modules.
+The current iframe is a useful isolation boundary, but it is not a complete security guarantee. Browser/WebView behavior, origin configuration and host-mediated bridges all matter. The host must not expose unrestricted native APIs to modules.
 
 ### Permission identifiers in the draft
 
@@ -84,7 +84,8 @@ Only request identifiers already recognized by the host specification. The initi
 - `storage:module`
 - `notifications`
 - `media:read`
-- `network:limited`
+- `network:limited` (legacy broad HTTPS access; prefer hostname-specific grants)
+- `network:<hostname>` (exact DNS hostname, e.g. `network:api.example.com`)
 - `clipboard:read`
 - `clipboard:write`
 - `location:coarse`
@@ -127,6 +128,53 @@ try {
 `getCurrentPosition()` returns a Promise with `latitude`, `longitude`, `accuracyMeters`, `timestampMs`, and `provider`. For a precise result, `altitudeMeters`, `speedMetersPerSecond`, and `bearingDegrees` may also be present. Coarse-only access rounds coordinates and suppresses those additional fields. `timeoutMs` is clamped to a safe range by the sandbox API. Location is requested on demand; do not poll continuously unless the user-facing feature truly needs it.
 
 The API is currently supported in the Android app only. It does not grant background location access. The host may show Android's runtime permission dialog when a module calls the API. If the user denies permission or revokes module consent, the Promise rejects. Handle errors and offer a useful fallback; never assume location access is available.
+
+## Native HTTP API v1 (Android)
+
+Use the host-mediated HTTP API for HTTPS services that fail inside the sandbox because of WebView CORS or cross-origin redirect behavior. It is available as `window.modularDashboard.http.request(...)`; do not access Capacitor plugins directly and do not create a second `postMessage` protocol.
+
+Declare exact DNS hosts in the root `manifest.json` and obtain the user's grant through the installer:
+
+```json
+"permissions": [
+  "network:script.google.com",
+  "network:script.googleusercontent.com"
+]
+```
+
+Example GET:
+
+```js
+const response = await window.modularDashboard.http.request({
+  url: "https://api.example.com/items",
+  method: "GET",
+  headers: { Accept: "application/json" },
+  timeoutMs: 20000,
+  responseType: "json"
+});
+if (!response.ok) throw new Error(`HTTP ${response.status}`);
+console.log(response.data);
+```
+
+Example JSON POST:
+
+```js
+const response = await window.modularDashboard.http.request({
+  url: "https://api.example.com/items",
+  method: "POST",
+  headers: { "Content-Type": "application/json", Accept: "application/json" },
+  body: JSON.stringify({ title: "Example" }),
+  timeoutMs: 20000,
+  responseType: "json"
+});
+if (!response.ok) throw new Error(`HTTP ${response.status}`);
+```
+
+The response contains `status`, `ok`, lowercase `headers` (arrays of values), `body` (UTF-8 text), `redirectCount`, and—when `responseType: "json"` and status is 2xx—parsed `data`. JSON parse errors reject with code `INVALID_JSON`. HTTP error statuses are returned as responses; callers must check `ok`. Native/network failures reject with a safe `code`, including `PERMISSION_DENIED`, `REDIRECT_DENIED`, `NETWORK_TIMEOUT`, `NETWORK_ERROR`, `INVALID_URL`, `INVALID_METHOD`, and `UNSUPPORTED_PLATFORM`.
+
+Security limits: GET and POST only; HTTPS only; default port only; no URL credentials or fragments; exact hostname matching against declared and currently granted permissions; maximum 32 headers, 1 MiB request body, 2 MiB response body, 30-second timeout, five redirects, and eight concurrent requests per module frame. Every redirect is validated before connecting. Credentials and custom headers are not forwarded across hosts. `network:limited` remains a legacy, explicitly granted exception that allows any HTTPS host; prefer host-specific permissions. Revoking a grant blocks subsequent requests. Requests already in flight may finish. Cancellation is not part of API v1.
+
+The bridge is Android-native only. Ordinary `fetch()` remains available for compatible modules, but still operates under the iframe CSP and browser CORS rules. Never use `mode: "no-cors"` to bypass errors.
 
 ## 6. User interface and accessibility
 
@@ -180,7 +228,7 @@ A module that targets an unsupported host/API version must not be loaded. A fail
 
 ## 11. Current limitations
 
-As of prototype v0.1, location access is mediated by the host and enforced against the current per-module consent and Android runtime permission. Calendar access, Google OAuth, module-specific persistent storage, background location, a formal code-signing system, and a production-grade security review are not implemented. The iframe is an isolation layer, not a guarantee that arbitrary module code is safe.
+The Android prototype currently mediates location, per-module persistent storage, and Native HTTP v1 through host APIs. Calendar access, Google OAuth, background location, a formal code-signing system, and a production-grade security review are not implemented. Native HTTP has no cancellation API, and requests already in flight may complete after permission revocation. The iframe is an isolation layer, not a guarantee that arbitrary module code is safe.
 
 ## 12. Contributing
 

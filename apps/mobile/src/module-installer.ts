@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import { deriveNetworkPolicy, networkPermissionHostname, sanitizeHttpRequest, settleHttpResponse } from "./network-policy.js";
 
 interface NativeZipPickerResult { name: string; mimeType: string; size: number; data: string; }
 interface NativeZipPickerPlugin { pickZip(): Promise<NativeZipPickerResult>; }
@@ -14,6 +15,26 @@ interface NativePermissionsPlugin {
   openAppSettings(): Promise<void>;
 }
 const NativePermissions = registerPlugin<NativePermissionsPlugin>("NativePermissions");
+
+interface NativeHttpResponse {
+  status: number;
+  ok: boolean;
+  headers: Record<string, string[]>;
+  body: string;
+  redirectCount: number;
+}
+interface NativeHttpPlugin {
+  request(options: {
+    url: string;
+    method: "GET" | "POST";
+    headers: Record<string, string>;
+    body?: string;
+    timeoutMs: number;
+    allowedHosts: string[];
+    allowAnyHttps: boolean;
+  }): Promise<NativeHttpResponse>;
+}
+const NativeHttp = registerPlugin<NativeHttpPlugin>("NativeHttp");
 
 interface ModuleLocationResult {
   latitude: number;
@@ -61,21 +82,6 @@ const ALLOWED_PERMISSIONS = new Set([
   "calendar:write",
   "account:google"
 ]);
-
-/** Accept a single DNS hostname only; schemes, ports, paths, wildcards, and IP literals are not allowed. */
-function networkPermissionHostname(permission: string): string | null {
-  if (!permission.startsWith("network:")) return null;
-  const hostname = permission.slice("network:".length).toLowerCase();
-  if (!hostname || hostname.length > 253 || hostname.endsWith(".")) return null;
-  const labels = hostname.split(".");
-  if (labels.length < 2 || labels.some((label) =>
-    label.length < 1 || label.length > 63 ||
-    !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)
-  )) return null;
-  // Avoid treating dotted-decimal IPv4 addresses as hostnames.
-  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname)) return null;
-  return hostname;
-}
 
 function isSupportedPermission(permission: string): boolean {
   return ALLOWED_PERMISSIONS.has(permission) || networkPermissionHostname(permission) !== null;
@@ -586,6 +592,43 @@ async function storagePermissionGranted(modulePackage: InstalledModule): Promise
   } finally { db.close(); }
 }
 
+async function currentNetworkPolicy(modulePackage: InstalledModule): Promise<{ allowAnyHttps: boolean; allowedHosts: string[] }> {
+  const db = await openDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction([STORE_NAME, MODULE_PERMISSIONS_STORE], "readonly");
+      const installedRequest = transaction.objectStore(STORE_NAME).get(modulePackage.id);
+      const permissionsRequest = transaction.objectStore(MODULE_PERMISSIONS_STORE).get(modulePackage.id);
+      let installedRecord: InstalledModule | undefined;
+      let permissionRecord: { id?: string; declaredPermissions?: string[]; grantedPermissions?: string[] } | undefined;
+      let completed = 0;
+      const finish = (): void => {
+        completed++;
+        if (completed !== 2) return;
+        if (!installedRecord || installedRecord.id !== modulePackage.id || installedRecord.manifest?.id !== modulePackage.id ||
+            !permissionRecord || permissionRecord.id !== modulePackage.id) {
+          resolve({ allowAnyHttps: false, allowedHosts: [] });
+          return;
+        }
+        // Intersect the current installed manifest, the permission registry, and the installed grant snapshot.
+        // No module-supplied ID is accepted by this bridge.
+        const declared = installedRecord.manifest.permissions.filter((permission) =>
+          (permissionRecord!.declaredPermissions ?? []).includes(permission) && modulePackage.manifest.permissions.includes(permission)
+        );
+        const grants = (permissionRecord.grantedPermissions ?? []).filter((permission) =>
+          (installedRecord!.grantedPermissions ?? []).includes(permission) && declared.includes(permission)
+        );
+        resolve(deriveNetworkPolicy(declared, grants));
+      };
+      installedRequest.onsuccess = () => { installedRecord = installedRequest.result as InstalledModule | undefined; finish(); };
+      permissionsRequest.onsuccess = () => { permissionRecord = permissionsRequest.result as typeof permissionRecord; finish(); };
+      installedRequest.onerror = () => reject(installedRequest.error ?? new Error("Could not verify installed module."));
+      permissionsRequest.onerror = () => reject(permissionsRequest.error ?? new Error("Could not verify network permission grants."));
+      transaction.onerror = () => reject(transaction.error ?? new Error("Could not verify network permission grants."));
+    });
+  } finally { db.close(); }
+}
+
 async function handleModuleStorageRequest(
   modulePackage: InstalledModule,
   method: string,
@@ -835,9 +878,13 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
   bridge.textContent = `(() => {
     const pendingLocation = new Map();
     const pendingStorage = new Map();
+    const pendingHttp = new Map();
+    const settleHttpResponse = ${settleHttpResponse.toString()};
     let nextId = 0;
     const makeId = () => String(++nextId) + "-" + Math.random().toString(36).slice(2);
     window.addEventListener("message", (event) => {
+      // Sandboxed module code can dispatch its own message events; accept privileged responses only from the host.
+      if (event.source !== window.parent) return;
       const message = event.data;
       if (!message || typeof message !== "object" || typeof message.requestId !== "string") return;
       if (message.channel === "moddash:location" && message.type === "response") {
@@ -855,6 +902,9 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
         clearTimeout(request.timeout);
         if (message.ok) request.resolve(message.data);
         else request.reject(Object.assign(new Error(message.error || "Persistent storage request failed."), { code: message.code || "STORAGE_ERROR" }));
+      }
+      if (message.channel === "moddash:http" && message.type === "response" && message.protocolVersion === 1) {
+        settleHttpResponse(pendingHttp, message);
       }
     });
     const location = Object.freeze({ getCurrentPosition(options = {}) {
@@ -891,7 +941,20 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
       async keys() { return requestStorage("keys"); },
       async clear() { return requestStorage("clear"); }
     });
-    Object.defineProperty(window, "modularDashboard", { value: Object.freeze({ location, storage }), configurable: false, writable: false });
+    const http = Object.freeze({ request(options = {}) {
+      const requestId = makeId();
+      const responseType = options.responseType === "json" ? "json" : "text";
+      return new Promise((resolve, reject) => {
+        const timeoutMs = Math.min(Math.max(Number(options.timeoutMs) || 20000, 1000), 30000);
+        const timeout = setTimeout(() => {
+          pendingHttp.delete(requestId);
+          reject(Object.assign(new Error("The HTTPS request timed out."), { code: "NETWORK_TIMEOUT" }));
+        }, timeoutMs + 1000);
+        pendingHttp.set(requestId, { resolve, reject, timeout, responseType });
+        window.parent.postMessage({ protocolVersion: 1, channel: "moddash:http", type: "request", requestId, options }, "*");
+      });
+    }});
+    Object.defineProperty(window, "modularDashboard", { value: Object.freeze({ location, storage, http }), configurable: false, writable: false });
   })();`;
   parsed.head.prepend(bridge);
 
@@ -927,6 +990,7 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
 }
 
 function attachModuleLocationBridge(frame: HTMLIFrameElement, modulePackage: InstalledModule, locale: string): void {
+  const activeHttpRequestIds = new Set<string>();
   const handleMessage = async (event: MessageEvent): Promise<void> => {
     if (event.source !== frame.contentWindow) return;
     const message = event.data;
@@ -945,6 +1009,43 @@ function attachModuleLocationBridge(frame: HTMLIFrameElement, modulePackage: Ins
         const messageText = error instanceof Error ? error.message : String(error);
         const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "STORAGE_ERROR";
         respondStorage(false, undefined, messageText, code);
+      }
+      return;
+    }
+
+    if (message.channel === "moddash:http") {
+      const requestId = message.requestId;
+      const respondHttp = (ok: boolean, data?: NativeHttpResponse, error?: string, code?: string): void => {
+        frame.contentWindow?.postMessage({ protocolVersion: 1, channel: "moddash:http", type: "response", requestId, ok,
+          ...(data !== undefined ? { data } : {}), ...(error ? { error } : {}), ...(code ? { code } : {}) }, "*");
+      };
+      if (message.protocolVersion !== 1) { respondHttp(false, undefined, "Unsupported HTTP bridge protocol version.", "UNSUPPORTED_PROTOCOL"); return; }
+      if (activeHttpRequestIds.has(requestId)) { respondHttp(false, undefined, "Duplicate request ID.", "DUPLICATE_REQUEST_ID"); return; }
+      if (activeHttpRequestIds.size >= 8) { respondHttp(false, undefined, "Too many concurrent network requests.", "RATE_LIMITED"); return; }
+      activeHttpRequestIds.add(requestId);
+      try {
+        if (!Capacitor.isNativePlatform()) {
+          const error = Object.assign(new Error("Native HTTPS requests are available only in the Android app."), { code: "UNSUPPORTED_PLATFORM" });
+          throw error;
+        }
+        const policy = await currentNetworkPolicy(modulePackage);
+        const request = sanitizeHttpRequest(message.options, policy);
+        const response = await NativeHttp.request({
+          url: request.url,
+          method: request.method,
+          headers: request.headers,
+          ...(request.body !== undefined ? { body: request.body } : {}),
+          timeoutMs: request.timeoutMs,
+          allowedHosts: policy.allowedHosts,
+          allowAnyHttps: policy.allowAnyHttps
+        });
+        respondHttp(true, response);
+      } catch (error) {
+        const messageText = error instanceof Error ? error.message : "The HTTPS request could not be completed.";
+        const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "NETWORK_ERROR";
+        respondHttp(false, undefined, messageText, code);
+      } finally {
+        activeHttpRequestIds.delete(requestId);
       }
       return;
     }
