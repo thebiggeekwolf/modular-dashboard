@@ -37,7 +37,7 @@ public class NativePermissionsPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationMan
             }
             self.requestedAccuracy = accuracy
             self.pendingPermissionCall = call
-            switch locationManager.authorizationStatus {
+            switch self.locationManager.authorizationStatus {
             case .notDetermined:
                 self.locationManager.requestWhenInUseAuthorization()
             case .authorizedAlways, .authorizedWhenInUse:
@@ -104,7 +104,7 @@ public class NativePermissionsPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationMan
             return
         }
         DispatchQueue.main.async {
-            let status = locationManager.authorizationStatus
+            let status = self.locationManager.authorizationStatus
             guard status == .authorizedAlways || status == .authorizedWhenInUse else {
                 call.reject("Location permission has not been granted by iOS.", "PERMISSION_DENIED")
                 return
