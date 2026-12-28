@@ -40,8 +40,13 @@ const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_COMPRESSION_RATIO = 200;
 const DATABASE_NAME = "moddash-module-store";
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 3;
 const STORE_NAME = "installed-modules";
+const MODULE_DATA_STORE = "module-data";
+const MODULE_PERMISSIONS_STORE = "module-permissions";
+const MAX_STORAGE_KEY_LENGTH = 200;
+const MAX_STORAGE_VALUE_BYTES = 256 * 1024;
+const MAX_STORAGE_KEYS_PER_MODULE = 1000;
 
 const ALLOWED_PERMISSIONS = new Set([
   "storage:module",
@@ -421,7 +426,7 @@ function validateManifest(bytes: Uint8Array, files: Map<string, Uint8Array>): Mo
 
 function permissionDescription(permission: string, locale: string): string {
   const descriptions: Record<string, [string, string]> = {
-    "storage:module": ["Private storage for this module", "Almacenamiento privado para este módulo"],
+    "storage:module": ["Save persistent private data for this module", "Guardar datos privados persistentes para este módulo"],
     notifications: ["Show notifications", "Mostrar notificaciones"],
     "media:read": ["Read selected media", "Leer archivos multimedia seleccionados"],
     "network:limited": ["Access approved network destinations", "Acceder a destinos de red aprobados"],
@@ -448,6 +453,11 @@ function consentPrompt(permission: string, locale: string, currentlyGranted: boo
     ? (locale === "es" ? "¿Revocar este permiso?" : "Revoke this permission?")
     : (locale === "es" ? "¿Conceder este permiso?" : "Grant this permission?");
   const networkHost = networkPermissionHostname(permission);
+  if (permission === "storage:module") {
+    return `${action}\n\n${permissionDescription(permission, locale)}\n\n${locale === "es"
+      ? "El módulo podrá guardar datos estructurados en el almacenamiento privado de la aplicación. Los datos sobreviven al cierre y reinicio de la app, se aíslan por módulo y se eliminan al desinstalarlo. No permite leer archivos arbitrarios del teléfono."
+      : "The module may save structured data in the app's private storage. Data survives app restarts, is isolated per module, and is deleted when the module is uninstalled. This does not allow access to arbitrary phone files."}`;
+  }
   if (networkHost) {
     return `${action}\n\n${permissionDescription(permission, locale)}\n\n${locale === "es"
       ? `El módulo solo podrá iniciar conexiones HTTPS al host declarado ${networkHost} mientras este permiso esté concedido. Revisa la confianza que tienes en ese servicio.`
@@ -469,6 +479,26 @@ function openDatabase(): Promise<IDBDatabase> {
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(MODULE_DATA_STORE)) {
+        const dataStore = db.createObjectStore(MODULE_DATA_STORE, { keyPath: ["moduleId", "key"] });
+        dataStore.createIndex("byModuleId", "moduleId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(MODULE_PERMISSIONS_STORE)) {
+        const permissionStore = db.createObjectStore(MODULE_PERMISSIONS_STORE, { keyPath: "id" });
+        // Preserve grants from modules installed by earlier host versions.
+        const installedCursor = request.transaction!.objectStore(STORE_NAME).openCursor();
+        installedCursor.onsuccess = () => {
+          const cursor = installedCursor.result;
+          if (!cursor) return;
+          const installed = cursor.value as InstalledModule;
+          permissionStore.put({
+            id: installed.id,
+            declaredPermissions: installed.manifest?.permissions ?? [],
+            grantedPermissions: installed.grantedPermissions ?? []
+          });
+          cursor.continue();
+        };
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("Could not open module storage."));
@@ -490,8 +520,13 @@ async function saveInstalled(modulePackage: InstalledModule): Promise<void> {
   const db = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(STORE_NAME, "readwrite");
+      const transaction = db.transaction([STORE_NAME, MODULE_PERMISSIONS_STORE], "readwrite");
       transaction.objectStore(STORE_NAME).put(modulePackage);
+      transaction.objectStore(MODULE_PERMISSIONS_STORE).put({
+        id: modulePackage.id,
+        declaredPermissions: modulePackage.manifest.permissions,
+        grantedPermissions: modulePackage.grantedPermissions ?? []
+      });
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error ?? new Error("Could not save module."));
       transaction.onabort = () => reject(transaction.error ?? new Error("Module storage transaction was aborted."));
@@ -503,14 +538,164 @@ async function removeInstalled(id: string): Promise<void> {
   const db = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(STORE_NAME, "readwrite");
+      const transaction = db.transaction([STORE_NAME, MODULE_DATA_STORE, MODULE_PERMISSIONS_STORE], "readwrite");
       transaction.objectStore(STORE_NAME).delete(id);
+      transaction.objectStore(MODULE_PERMISSIONS_STORE).delete(id);
+      const dataStore = transaction.objectStore(MODULE_DATA_STORE);
+      const cursorRequest = dataStore.index("byModuleId").openKeyCursor(IDBKeyRange.only(id));
+      cursorRequest.onsuccess = () => {
+        const cursor = cursorRequest.result;
+        if (!cursor) return;
+        dataStore.delete(cursor.primaryKey);
+        cursor.continue();
+      };
+      cursorRequest.onerror = () => transaction.abort();
       transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error ?? new Error("Could not remove module."));
+      transaction.onerror = () => reject(transaction.error ?? new Error("Could not remove module and its private data."));
       transaction.onabort = () => reject(transaction.error ?? new Error("Module removal was aborted."));
     });
   } finally { db.close(); }
 }
+
+interface ModuleDataRecord {
+  moduleId: string;
+  key: string;
+  jsonValue: string;
+  updatedAt: number;
+}
+
+function validateStorageKey(key: unknown): asserts key is string {
+  if (typeof key !== "string" || key.trim().length === 0 || key.length > MAX_STORAGE_KEY_LENGTH) {
+    throw new Error(`Storage keys must be non-empty strings of at most ${MAX_STORAGE_KEY_LENGTH} characters.`);
+  }
+}
+
+async function storagePermissionGranted(modulePackage: InstalledModule): Promise<boolean> {
+  if (!modulePackage.manifest.permissions.includes("storage:module")) return false;
+  const db = await openDatabase();
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      const transaction = db.transaction(MODULE_PERMISSIONS_STORE, "readonly");
+      const request = transaction.objectStore(MODULE_PERMISSIONS_STORE).get(modulePackage.id);
+      request.onsuccess = () => {
+        const record = request.result as { declaredPermissions?: string[]; grantedPermissions?: string[] } | undefined;
+        resolve(Boolean(record?.declaredPermissions?.includes("storage:module") && record.grantedPermissions?.includes("storage:module")));
+      };
+      request.onerror = () => reject(request.error ?? new Error("Could not verify storage permission."));
+    });
+  } finally { db.close(); }
+}
+
+async function handleModuleStorageRequest(
+  modulePackage: InstalledModule,
+  method: string,
+  key: unknown,
+  jsonValue?: unknown
+): Promise<unknown> {
+  if (!(await storagePermissionGranted(modulePackage))) {
+    const error = new Error("This module has not been granted private persistent storage.");
+    Object.assign(error, { code: "PERMISSION_DENIED" });
+    throw error;
+  }
+  if (!["get", "set", "remove", "keys", "clear"].includes(method)) {
+    const error = new Error("Unsupported storage operation.");
+    Object.assign(error, { code: "INVALID_METHOD" });
+    throw error;
+  }
+  if (method === "get" || method === "set" || method === "remove") validateStorageKey(key);
+
+  const db = await openDatabase();
+  try {
+    if (method === "get") {
+      return await new Promise<unknown>((resolve, reject) => {
+        const transaction = db.transaction(MODULE_DATA_STORE, "readonly");
+        const request = transaction.objectStore(MODULE_DATA_STORE).get([modulePackage.manifest.id, key as string]);
+        request.onsuccess = () => {
+          const record = request.result as ModuleDataRecord | undefined;
+          if (!record) { resolve(undefined); return; }
+          try { resolve(JSON.parse(record.jsonValue)); }
+          catch { reject(new Error("Stored data is corrupt. Remove the affected key and save it again.")); }
+        };
+        request.onerror = () => reject(request.error ?? new Error("Could not read stored data."));
+      });
+    }
+
+    if (method === "set") {
+      if (typeof jsonValue !== "string") throw new Error("Storage values must be JSON-serializable.");
+      const byteLength = new TextEncoder().encode(jsonValue).byteLength;
+      if (byteLength > MAX_STORAGE_VALUE_BYTES) throw new Error(`A stored value cannot exceed ${MAX_STORAGE_VALUE_BYTES} bytes.`);
+      let parsedValue: unknown;
+      try { parsedValue = JSON.parse(jsonValue); }
+      catch { throw new Error("Storage values must be valid JSON."); }
+      if (parsedValue === undefined) throw new Error("Undefined cannot be stored. Use null or remove the key.");
+      return await new Promise<boolean>((resolve, reject) => {
+        const transaction = db.transaction(MODULE_DATA_STORE, "readwrite");
+        const store = transaction.objectStore(MODULE_DATA_STORE);
+        let failure: Error | null = null;
+        const existingRequest = store.index("byModuleId").getAll(IDBKeyRange.only(modulePackage.manifest.id));
+        existingRequest.onsuccess = () => {
+          const records = existingRequest.result as ModuleDataRecord[];
+          const existing = records.find((record) => record.key === key);
+          if (!existing && records.length >= MAX_STORAGE_KEYS_PER_MODULE) {
+            failure = new Error(`A module may store at most ${MAX_STORAGE_KEYS_PER_MODULE} keys.`);
+            transaction.abort();
+            return;
+          }
+          const currentBytes = records.reduce((total, record) => total + new TextEncoder().encode(record.jsonValue).byteLength, 0);
+          const oldBytes = existing ? new TextEncoder().encode(existing.jsonValue).byteLength : 0;
+          if (currentBytes - oldBytes + byteLength > 5 * 1024 * 1024) {
+            failure = new Error("This module's persistent data limit is 5 MiB.");
+            transaction.abort();
+            return;
+          }
+          store.put({ moduleId: modulePackage.manifest.id, key: key as string, jsonValue, updatedAt: Date.now() } satisfies ModuleDataRecord);
+        };
+        existingRequest.onerror = () => transaction.abort();
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = () => reject(failure ?? transaction.error ?? new Error("Could not save persistent data."));
+        transaction.onabort = () => reject(failure ?? transaction.error ?? new Error("Saving persistent data was aborted."));
+      });
+    }
+
+    if (method === "remove") {
+      return await new Promise<boolean>((resolve, reject) => {
+        const transaction = db.transaction(MODULE_DATA_STORE, "readwrite");
+        transaction.objectStore(MODULE_DATA_STORE).delete([modulePackage.manifest.id, key as string]);
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = () => reject(transaction.error ?? new Error("Could not remove stored data."));
+        transaction.onabort = () => reject(transaction.error ?? new Error("Removing stored data was aborted."));
+      });
+    }
+
+    if (method === "keys") {
+      return await new Promise<string[]>((resolve, reject) => {
+        const transaction = db.transaction(MODULE_DATA_STORE, "readonly");
+        const request = transaction.objectStore(MODULE_DATA_STORE).index("byModuleId").getAll(IDBKeyRange.only(modulePackage.manifest.id));
+        request.onsuccess = () => resolve((request.result as ModuleDataRecord[]).map((record) => record.key).sort());
+        request.onerror = () => reject(request.error ?? new Error("Could not list stored keys."));
+      });
+    }
+
+    return await new Promise<number>((resolve, reject) => {
+      const transaction = db.transaction(MODULE_DATA_STORE, "readwrite");
+      const store = transaction.objectStore(MODULE_DATA_STORE);
+      let deleted = 0;
+      const request = store.index("byModuleId").openKeyCursor(IDBKeyRange.only(modulePackage.manifest.id));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        store.delete(cursor.primaryKey);
+        deleted++;
+        cursor.continue();
+      };
+      request.onerror = () => transaction.abort();
+      transaction.oncomplete = () => resolve(deleted);
+      transaction.onerror = () => reject(transaction.error ?? new Error("Could not clear stored data."));
+      transaction.onabort = () => reject(transaction.error ?? new Error("Clearing stored data was aborted."));
+    });
+  } finally { db.close(); }
+}
+
 
 function bytesToDataUrl(bytes: Uint8Array, path: string): string {
   const mimeTypes: Record<string, string> = {
@@ -648,28 +833,65 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
   parsed.title = `${modulePackage.manifest.name} — Modular Dashboard`;
   const bridge = parsed.createElement("script");
   bridge.textContent = `(() => {
-    const pending = new Map();
+    const pendingLocation = new Map();
+    const pendingStorage = new Map();
     let nextId = 0;
+    const makeId = () => String(++nextId) + "-" + Math.random().toString(36).slice(2);
     window.addEventListener("message", (event) => {
       const message = event.data;
-      if (!message || message.channel !== "moddash:location" || message.type !== "response" || typeof message.requestId !== "string") return;
-      const request = pending.get(message.requestId);
-      if (!request) return;
-      pending.delete(message.requestId);
-      clearTimeout(request.timeout);
-      if (message.ok) request.resolve(message.data);
-      else request.reject(Object.assign(new Error(message.error || "Location request failed."), { code: message.code || "LOCATION_ERROR" }));
+      if (!message || typeof message !== "object" || typeof message.requestId !== "string") return;
+      if (message.channel === "moddash:location" && message.type === "response") {
+        const request = pendingLocation.get(message.requestId);
+        if (!request) return;
+        pendingLocation.delete(message.requestId);
+        clearTimeout(request.timeout);
+        if (message.ok) request.resolve(message.data);
+        else request.reject(Object.assign(new Error(message.error || "Location request failed."), { code: message.code || "LOCATION_ERROR" }));
+      }
+      if (message.channel === "moddash:storage" && message.type === "response") {
+        const request = pendingStorage.get(message.requestId);
+        if (!request) return;
+        pendingStorage.delete(message.requestId);
+        clearTimeout(request.timeout);
+        if (message.ok) request.resolve(message.data);
+        else request.reject(Object.assign(new Error(message.error || "Persistent storage request failed."), { code: message.code || "STORAGE_ERROR" }));
+      }
     });
     const location = Object.freeze({ getCurrentPosition(options = {}) {
       const accuracy = options.accuracy === "precise" ? "precise" : "coarse";
-      const requestId = String(++nextId) + "-" + Math.random().toString(36).slice(2);
+      const requestId = makeId();
       return new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => { pending.delete(requestId); reject(Object.assign(new Error("Location request timed out."), { code: "LOCATION_TIMEOUT" })); }, Math.min(Math.max(Number(options.timeoutMs) || 25000, 1000), 30000));
-        pending.set(requestId, { resolve, reject, timeout });
+        const timeout = setTimeout(() => { pendingLocation.delete(requestId); reject(Object.assign(new Error("Location request timed out."), { code: "LOCATION_TIMEOUT" })); }, Math.min(Math.max(Number(options.timeoutMs) || 25000, 1000), 30000));
+        pendingLocation.set(requestId, { resolve, reject, timeout });
         window.parent.postMessage({ channel: "moddash:location", type: "request", method: "getCurrentPosition", requestId, accuracy }, "*");
       });
     }});
-    Object.defineProperty(window, "modularDashboard", { value: Object.freeze({ location }), configurable: false, writable: false });
+    const requestStorage = (method, payload = {}) => {
+      const requestId = makeId();
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => { pendingStorage.delete(requestId); reject(Object.assign(new Error("Persistent storage request timed out."), { code: "STORAGE_TIMEOUT" })); }, 15000);
+        pendingStorage.set(requestId, { resolve, reject, timeout });
+        window.parent.postMessage({ channel: "moddash:storage", type: "request", method, requestId, ...payload }, "*");
+      });
+    };
+    const validateKey = (key) => {
+      if (typeof key !== "string" || !key.trim() || key.length > 200) throw new TypeError("Storage keys must be non-empty strings of at most 200 characters.");
+      return key;
+    };
+    const storage = Object.freeze({
+      async get(key) { return requestStorage("get", { key: validateKey(key) }); },
+      async set(key, value) {
+        validateKey(key);
+        let jsonValue;
+        try { jsonValue = JSON.stringify(value); } catch { throw new TypeError("Storage values must be JSON-serializable."); }
+        if (jsonValue === undefined) throw new TypeError("Undefined cannot be stored. Use null or remove the key.");
+        return requestStorage("set", { key, jsonValue });
+      },
+      async remove(key) { return requestStorage("remove", { key: validateKey(key) }); },
+      async keys() { return requestStorage("keys"); },
+      async clear() { return requestStorage("clear"); }
+    });
+    Object.defineProperty(window, "modularDashboard", { value: Object.freeze({ location, storage }), configurable: false, writable: false });
   })();`;
   parsed.head.prepend(bridge);
 
@@ -708,8 +930,27 @@ function attachModuleLocationBridge(frame: HTMLIFrameElement, modulePackage: Ins
   const handleMessage = async (event: MessageEvent): Promise<void> => {
     if (event.source !== frame.contentWindow) return;
     const message = event.data;
-    if (!message || typeof message !== "object" || message.channel !== "moddash:location" || message.type !== "request") return;
-    if (message.method !== "getCurrentPosition" || typeof message.requestId !== "string" || message.requestId.length > 100) return;
+    if (!message || typeof message !== "object" || message.type !== "request" || typeof message.requestId !== "string" || message.requestId.length > 100) return;
+
+    if (message.channel === "moddash:storage") {
+      const requestId = message.requestId;
+      const respondStorage = (ok: boolean, data?: unknown, error?: string, code?: string): void => {
+        frame.contentWindow?.postMessage({ channel: "moddash:storage", type: "response", requestId, ok,
+          ...(data !== undefined ? { data } : {}), ...(error ? { error } : {}), ...(code ? { code } : {}) }, "*");
+      };
+      try {
+        const data = await handleModuleStorageRequest(modulePackage, String(message.method ?? ""), message.key, message.jsonValue);
+        respondStorage(true, data);
+      } catch (error) {
+        const messageText = error instanceof Error ? error.message : String(error);
+        const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "STORAGE_ERROR";
+        respondStorage(false, undefined, messageText, code);
+      }
+      return;
+    }
+
+    if (message.channel !== "moddash:location") return;
+    if (message.method !== "getCurrentPosition") return;
 
     const requestId = message.requestId;
     const respond = (ok: boolean, data?: ModuleLocationResult, error?: string, code?: string): void => {
@@ -880,8 +1121,8 @@ export async function initModuleInstaller(locale: string): Promise<void> {
   root.append(form);
 
   const status = element("p", "module-install-status", locale === "es"
-    ? "Los permisos solicitados se revisan por separado. Por ahora, se guarda tu consentimiento, pero las API de ubicación, calendario y Google aún no están conectadas. La instalación no certifica que el código sea confiable."
-    : "Requested permissions are reviewed individually. For now, your consent is recorded, but location, calendar, and Google APIs are not connected yet. Installation does not certify that code is trustworthy.");
+    ? "Los permisos se revisan por separado. El almacenamiento privado persistente está disponible cuando concedes storage:module; otras API pueden no estar conectadas todavía. La instalación no certifica que el código sea confiable."
+    : "Permissions are reviewed individually. Private persistent storage is available when you grant storage:module; other APIs may not be connected yet. Installation does not certify that code is trustworthy.");
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
   root.append(status);
@@ -937,8 +1178,8 @@ export async function initModuleInstaller(locale: string): Promise<void> {
         try {
           await saveInstalled(installed);
           status.textContent = locale === "es"
-            ? "Preferencias de permisos guardadas. Estas concesiones aún no habilitan acceso a ubicación, calendario o Google."
-            : "Permission choices saved. These grants do not yet enable access to location, calendar, or Google.";
+            ? "Preferencias de permisos guardadas. El almacenamiento persistente funciona cuando storage:module está concedido; otras capacidades pueden requerir integración adicional."
+            : "Permission choices saved. Persistent storage works when storage:module is granted; other capabilities may require additional integration.";
           await renderList();
         } catch (error) {
           status.textContent = error instanceof Error ? error.message : String(error);
@@ -1058,8 +1299,8 @@ export async function initModuleInstaller(locale: string): Promise<void> {
       await saveInstalled(installed);
       window.dispatchEvent(new CustomEvent("moddash:modules-changed"));
       status.textContent = locale === "es"
-        ? `Instalado: ${manifest.name} v${manifest.version}. Pulsa «Ejecutar» para abrirlo. Se guardaron ${grantedPermissions.length} permisos concedidos; las API de dispositivo aún no están conectadas.${androidLocationNote}`
-        : `Installed: ${manifest.name} v${manifest.version}. Select Launch to open it. Saved ${grantedPermissions.length} permission grants; device APIs are not connected yet.${androidLocationNote}`;
+        ? `Instalado: ${manifest.name} v${manifest.version}. Pulsa «Ejecutar» para abrirlo. Se guardaron ${grantedPermissions.length} permisos concedidos; el almacenamiento persistente está disponible cuando se concede storage:module.${androidLocationNote}`
+        : `Installed: ${manifest.name} v${manifest.version}. Select Launch to open it. Saved ${grantedPermissions.length} permission grants; persistent storage is available when storage:module is granted.${androidLocationNote}`;
       fileInput.value = "";
       selectedNativeFile = null;
       selectedFileLabel.textContent = locale === "es" ? "Ningún archivo seleccionado." : "No file selected.";

@@ -367,23 +367,96 @@ Use scoped class names to avoid CSS collisions with the host or other modules. D
 
 ## 10. Storage and persistence
 
-Use the existing module storage API if one is provided.
+Persistent storage must use the host's supported, module-scoped storage API. Follow the rules below whenever the module retains settings, user-created data, or application state between launches.
 
-If the host does not expose a suitable API, explain the limitation before choosing an alternative.
+### 10.1 Verify the host contract first
 
-### Storage requirements
+- Inspect the actual module storage implementation, API documentation, permission schema, validator, installer, runtime bridge, and permission-grant flow before relying on storage.
+- The storage guidelines for this project specify `window.modularDashboard.storage`, with asynchronous `get`, `set`, `remove`, `keys`, and `clear` methods. Use this API only after confirming that it is exposed and enforced by the target repository/runtime.
+- Do not invent storage methods, assume an API exists because it is described here, or silently substitute another mechanism if the host implementation differs. If support is absent or incomplete, explain the discrepancy and propose a minimal, separate host change.
+- Do not use browser `localStorage`, direct IndexedDB access, undocumented `postMessage` channels, or another bypass from the sandboxed module. Do not access arbitrary filesystem paths.
 
-- Store only data the module needs.
-- Keep the module's data isolated from unrelated modules.
-- Persist user preferences when appropriate.
-- Validate data loaded from storage.
-- Handle storage failures and quota limits gracefully.
-- Avoid storing sensitive information unnecessarily.
-- Do not assume browser `localStorage` or IndexedDB is shared with the host when the module runs in a sandbox.
-- Do not use arbitrary storage keys that can collide with the host or other modules.
-- Provide a clear strategy for upgrading or resetting stored data when the schema changes.
+### 10.2 Declare and obtain permission
 
-Document whether uninstalling the module removes its stored data, preserves it, or depends on host behavior. Never promise data deletion or retention unless the actual storage implementation guarantees it.
+- Add `"storage:module"` to the root `manifest.json` `permissions` array only when persistence is required. Merge it into the existing manifest; preserve all required fields and other permissions.
+- Do not request storage permission for an intentionally stateless module.
+- Confirm that the current manifest schema and validator accept the exact permission identifier and that installation or permission management actually obtains and enforces the user's grant. A manifest declaration alone does not prove storage is authorized or available.
+- If the host does not yet support this permission flow, do not bypass it or claim the permission works. Report the gap and provide any necessary host patch separately from the module ZIP.
+
+### 10.3 API usage and asynchronous behavior
+
+When verified as supported, use the host API as follows:
+
+```js
+const storage = window.modularDashboard.storage;
+
+async function loadSettings() {
+  try {
+    const saved = await storage.get("settings");
+    if (saved && saved.schemaVersion === 1) {
+      return saved;
+    }
+    return { schemaVersion: 1, theme: "system" };
+  } catch (error) {
+    console.error("Could not load module settings", error);
+    return { schemaVersion: 1, theme: "system" };
+  }
+}
+
+async function saveSettings(settings) {
+  try {
+    await storage.set("settings", {
+      schemaVersion: 1,
+      ...settings
+    });
+    return true;
+  } catch (error) {
+    console.error("Could not save module settings", error);
+    return false;
+  }
+}
+```
+
+- All storage methods are asynchronous. Always `await` writes and handle rejected operations.
+- Only report or display “Saved” after `await storage.set(key, value)` completes successfully. Never show success optimistically before the write resolves.
+- Make UI state reflect the actual operation state: disable or guard duplicate submissions while a save is in progress, validate the data before saving, show a clear error if saving fails, and re-enable controls appropriately in a `finally` block or equivalent. Do not leave the Save button permanently disabled after an error.
+- Treat the documented method results accurately: `get(key)` returns the stored JSON value or `undefined` when missing; `set(key, value)` resolves to `true` after saving; `remove(key)` resolves to `true`; `keys()` returns the sorted keys for this module; `clear()` returns the number of keys removed. Check the result where relevant rather than assuming a write succeeded.
+- Handle missing storage APIs, permission denial, rejected promises, malformed records, and quota failures with clear, localized feedback. Do not swallow errors that could cause data loss.
+
+### 10.4 Keys, data format, and limits
+
+- Keys must be non-empty strings of at most 200 characters.
+- Values must be JSON-serializable. Do not store `undefined`; use `null` when an explicit null value is needed.
+- Each value is limited to 256 KiB. Each module is limited to 1,000 keys and 5 MiB of serialized data.
+- Use stable, module-specific keys such as `settings`, `state:v1`, or `cache:forecast`; do not create collisions or use keys to access another module's data.
+- Add a `schemaVersion` field to persistent objects. Validate loaded values and their expected fields/types before use, and migrate older schemas deliberately. Do not treat parsing or retrieval alone as validation.
+- Store only the information needed for the module's function. Do not store secrets or unnecessary sensitive information.
+
+### 10.5 Persistence, isolation, reset, and lifecycle
+
+- The documented host implementation stores module data in IndexedDB, separate from the installed ZIP package, and namespaces records by the module's stable manifest ID and key. Verify this behavior in the actual repository before making implementation claims.
+- Data is expected to survive ordinary app/process restarts and module updates that retain the same module ID. It is removed on module uninstall. It may also be lost if app storage or browser/site data is cleared, the Android app is uninstalled, private browsing is used, or the platform evicts site storage. Web and Android storage are separate and do not automatically synchronize. Confirm these details against the host implementation and document any differences.
+- Keep the module ID stable across updates; changing it may make existing records inaccessible under the new namespace.
+- Provide a reset action when appropriate, with confirmation for destructive resets. Use the supported API and explain what is removed. Do not clear unrelated data.
+- Load stored data asynchronously during initialization, provide sensible defaults when no record exists, and handle corrupt or incompatible records safely.
+- Persistent structured storage is not file access. If the module needs documents, photos, or exported files, request a separate documented host capability rather than bypassing the sandbox.
+- Document storage permission requirements, data types, limits, reset behavior, and verified uninstall/retention behavior in the module README.
+
+### 10.6 Required storage tests
+
+Test the following when the host/runtime is available:
+
+- [ ] Storage permission is declared only when needed and is actually supported and granted.
+- [ ] First launch works when no saved record exists.
+- [ ] Valid data loads correctly after closing and restarting the app.
+- [ ] Malformed data and unsupported schema versions are handled safely; migrations work where implemented.
+- [ ] Save waits for the asynchronous write to succeed before showing confirmation.
+- [ ] Failed writes display an error and leave the Save control usable for retry.
+- [ ] Permission denial, unavailable API, quota limits, and storage errors are handled.
+- [ ] Reset/removal affects only the module's own data.
+- [ ] Data behavior after module update and uninstall matches the documentation.
+
+Distinguish tests actually executed from those that remain unverified. Never claim persistence works merely because the UI appears to save or because a storage permission is listed in the manifest.
 
 ---
 
