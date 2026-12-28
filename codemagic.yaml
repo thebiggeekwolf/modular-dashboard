@@ -1,6 +1,6 @@
 workflows:
-  ios-simulator-build:
-    name: Modular Dashboard iOS Simulator Build
+  ios-device-build:
+    name: Modular Dashboard iPhone Device Build (Unsigned)
     max_build_duration: 60
     instance_type: mac_mini_m2
 
@@ -16,19 +16,30 @@ workflows:
       - name: Build web app and sync Capacitor iOS project
         script: npm run ios:sync
 
-      - name: Compile unsigned iOS Simulator app
+      - name: Compile and package unsigned iPhone app
         script: |
+          set -e
+
           xcodebuild \
             -workspace "$CM_BUILD_DIR/apps/mobile/ios/App/App.xcworkspace" \
             -scheme App \
             -configuration Debug \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath "$CM_BUILD_DIR/build/ios-derived-data" \
             IPHONEOS_DEPLOYMENT_TARGET=15.0 \
             CODE_SIGNING_ALLOWED=NO \
             build
 
+          mkdir -p "$CM_BUILD_DIR/build/ipa/Payload"
+
+          cp -R \
+            "$CM_BUILD_DIR/build/ios-derived-data/Build/Products/Debug-iphoneos/App.app" \
+            "$CM_BUILD_DIR/build/ipa/Payload/App.app"
+
+          cd "$CM_BUILD_DIR/build/ipa"
+          zip -qr "$CM_BUILD_DIR/build/ModularDashboard-unsigned.ipa" Payload
+
     artifacts:
-      - build/ios-derived-data/Build/Products/Debug-iphonesimulator/*.app
+      - build/ModularDashboard-unsigned.ipa
       - /tmp/xcodebuild_logs/*.log
