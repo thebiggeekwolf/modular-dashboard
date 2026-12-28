@@ -32,6 +32,8 @@ ALLOWED_PERMISSIONS = {
     "calendar:read",
     "calendar:write",
     "account:google",
+    "dashboard:layout",
+    "dashboard:appearance",
 }
 REQUIRED_FIELDS = {
     "schemaVersion", "id", "name", "description", "version", "author",

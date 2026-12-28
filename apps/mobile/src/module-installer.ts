@@ -83,7 +83,9 @@ const ALLOWED_PERMISSIONS = new Set([
   "location:precise",
   "calendar:read",
   "calendar:write",
-  "account:google"
+  "account:google",
+  "dashboard:layout",
+  "dashboard:appearance"
 ]);
 
 function isSupportedPermission(permission: string): boolean {
@@ -445,7 +447,9 @@ function permissionDescription(permission: string, locale: string): string {
     "location:precise": ["Use precise device location", "Usar la ubicación precisa del dispositivo"],
     "calendar:read": ["Read calendar events", "Leer eventos del calendario"],
     "calendar:write": ["Create or modify calendar events", "Crear o modificar eventos del calendario"],
-    "account:google": ["Connect a Google account through the host", "Conectar una cuenta de Google mediante la aplicación anfitriona"]
+    "account:google": ["Connect a Google account through the host", "Conectar una cuenta de Google mediante la aplicación anfitriona"],
+    "dashboard:layout": ["Read installed modules and change dashboard layout", "Consultar módulos instalados y cambiar la distribución del panel"],
+    "dashboard:appearance": ["Change dashboard background, font, and icon", "Cambiar el fondo, la tipografía y el icono del panel"]
   };
   const networkHost = networkPermissionHostname(permission);
   if (networkHost) {
@@ -882,6 +886,7 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
     const pendingLocation = new Map();
     const pendingStorage = new Map();
     const pendingHttp = new Map();
+    const pendingDashboard = new Map();
     const settleHttpResponse = ${settleHttpResponse.toString()};
     let nextId = 0;
     const makeId = () => String(++nextId) + "-" + Math.random().toString(36).slice(2);
@@ -908,6 +913,14 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
       }
       if (message.channel === "moddash:http" && message.type === "response" && message.protocolVersion === 1) {
         settleHttpResponse(pendingHttp, message);
+      }
+      if (message.channel === "moddash:dashboard" && message.type === "response") {
+        const request = pendingDashboard.get(message.requestId);
+        if (!request) return;
+        pendingDashboard.delete(message.requestId);
+        clearTimeout(request.timeout);
+        if (message.ok) request.resolve(message.data);
+        else request.reject(Object.assign(new Error(message.error || "Dashboard request failed."), { code: message.code || "DASHBOARD_ERROR" }));
       }
     });
     const location = Object.freeze({ getCurrentPosition(options = {}) {
@@ -944,6 +957,26 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
       async keys() { return requestStorage("keys"); },
       async clear() { return requestStorage("clear"); }
     });
+    const requestDashboard = (method, payload = {}) => {
+      const requestId = makeId();
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => { pendingDashboard.delete(requestId); reject(Object.assign(new Error("Dashboard request timed out."), { code: "DASHBOARD_TIMEOUT" })); }, 15000);
+        pendingDashboard.set(requestId, { resolve, reject, timeout });
+        window.parent.postMessage({ channel: "moddash:dashboard", type: "request", requestId, method, payload }, "*");
+      });
+    };
+    const dashboard = Object.freeze({
+      getModules() { return requestDashboard("modules.list"); },
+      layout: Object.freeze({
+        get() { return requestDashboard("layout.get"); },
+        set(layout) { return requestDashboard("layout.set", { layout }); },
+        reset() { return requestDashboard("layout.reset"); }
+      }),
+      appearance: Object.freeze({
+        get() { return requestDashboard("appearance.get"); },
+        set(options) { return requestDashboard("appearance.set", { options }); }
+      })
+    });
     const http = Object.freeze({ request(options = {}) {
       const requestId = makeId();
       const responseType = options.responseType === "json" ? "json" : "text";
@@ -957,7 +990,7 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
         window.parent.postMessage({ protocolVersion: 1, channel: "moddash:http", type: "request", requestId, options }, "*");
       });
     }});
-    Object.defineProperty(window, "modularDashboard", { value: Object.freeze({ location, storage, http }), configurable: false, writable: false });
+    Object.defineProperty(window, "modularDashboard", { value: Object.freeze({ location, storage, http, dashboard }), configurable: false, writable: false });
   })();`;
   parsed.head.prepend(bridge);
 
@@ -992,12 +1025,38 @@ function buildSandboxDocument(modulePackage: InstalledModule, locale: string): s
   return `<!doctype html>\n${parsed.documentElement.outerHTML}`;
 }
 
-function attachModuleLocationBridge(frame: HTMLIFrameElement, modulePackage: InstalledModule, locale: string): void {
+export type DashboardModuleRequestHandler = (moduleId: string, method: string, payload: unknown) => Promise<unknown>;
+
+function attachModuleLocationBridge(frame: HTMLIFrameElement, modulePackage: InstalledModule, locale: string, dashboardHandler?: DashboardModuleRequestHandler): void {
   const activeHttpRequestIds = new Set<string>();
   const handleMessage = async (event: MessageEvent): Promise<void> => {
     if (event.source !== frame.contentWindow) return;
     const message = event.data;
     if (!message || typeof message !== "object" || message.type !== "request" || typeof message.requestId !== "string" || message.requestId.length > 100) return;
+
+    if (message.channel === "moddash:dashboard") {
+      const requestId = message.requestId;
+      const respondDashboard = (ok: boolean, data?: unknown, error?: string, code?: string): void => {
+        frame.contentWindow?.postMessage({ channel: "moddash:dashboard", type: "response", requestId, ok,
+          ...(data !== undefined ? { data } : {}), ...(error ? { error } : {}), ...(code ? { code } : {}) }, "*");
+      };
+      const method = String(message.method ?? "");
+      const requiredPermission = method.startsWith("appearance.") ? "dashboard:appearance" : "dashboard:layout";
+      const declared = new Set(modulePackage.manifest.permissions);
+      const granted = new Set(modulePackage.grantedPermissions ?? []);
+      if (!declared.has(requiredPermission) || !granted.has(requiredPermission)) {
+        respondDashboard(false, undefined, locale === "es" ? "El módulo no tiene permiso para modificar el panel." : "This module has not been granted permission to modify the dashboard.", "PERMISSION_DENIED");
+        return;
+      }
+      if (!dashboardHandler) { respondDashboard(false, undefined, "Dashboard integration is unavailable.", "UNSUPPORTED_API"); return; }
+      try { respondDashboard(true, await dashboardHandler(modulePackage.id, method, message.payload)); }
+      catch (error) {
+        const messageText = error instanceof Error ? error.message : String(error);
+        const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "DASHBOARD_ERROR";
+        respondDashboard(false, undefined, messageText, code);
+      }
+      return;
+    }
 
     if (message.channel === "moddash:storage") {
       const requestId = message.requestId;
@@ -1129,7 +1188,7 @@ export async function listInstalledModuleSummaries(): Promise<DashboardModuleSum
   }));
 }
 
-export async function mountInstalledModule(id: string, locale: string, target: HTMLElement): Promise<void> {
+export async function mountInstalledModule(id: string, locale: string, target: HTMLElement, dashboardHandler?: DashboardModuleRequestHandler): Promise<void> {
   target.replaceChildren();
   const modules = await listInstalled();
   const installed = modules.find((modulePackage) => modulePackage.id === id);
@@ -1143,11 +1202,11 @@ export async function mountInstalledModule(id: string, locale: string, target: H
   frame.setAttribute("referrerpolicy", "no-referrer");
   frame.setAttribute("loading", "eager");
   frame.srcdoc = buildSandboxDocument(installed, locale);
-  attachModuleLocationBridge(frame, installed, locale);
+  attachModuleLocationBridge(frame, installed, locale, dashboardHandler);
   target.append(frame);
 }
 
-export async function initModuleInstaller(locale: string): Promise<void> {
+export async function initModuleInstaller(locale: string, dashboardHandler?: DashboardModuleRequestHandler): Promise<void> {
   const root = document.querySelector<HTMLElement>("#module-installer");
   if (!root) return;
   root.replaceChildren();
@@ -1333,7 +1392,7 @@ export async function initModuleInstaller(locale: string): Promise<void> {
         frame.setAttribute("loading", "lazy");
         try {
           frame.srcdoc = buildSandboxDocument(installed, locale);
-          attachModuleLocationBridge(frame, installed, locale);
+          attachModuleLocationBridge(frame, installed, locale, dashboardHandler);
           frameContainer.append(frame);
           status.textContent = locale === "es" ? `Ejecutando ${installed.manifest.name} en un marco aislado.` : `Running ${installed.manifest.name} in an isolated frame.`;
         } catch (error) {

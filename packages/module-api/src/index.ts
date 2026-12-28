@@ -12,6 +12,8 @@ export type ModulePermission =
   | "calendar:read"
   | "calendar:write"
   | "account:google"
+  | "dashboard:layout"
+  | "dashboard:appearance"
   | `network:${string}`;
 
 export type ModuleHttpMethod = "GET" | "POST";
@@ -55,6 +57,18 @@ export interface ModularDashboardApi {
       latitude: number; longitude: number; accuracyMeters: number; timestampMs: number; provider: string;
       altitudeMeters?: number; speedMetersPerSecond?: number; bearingDegrees?: number;
     }>;
+  };
+  readonly dashboard: {
+    getModules(): Promise<Array<{ id: string; name: string; description: string }>>;
+    layout: {
+      get(): Promise<{ rows: string[][]; mode: "custom" | "preset" }>;
+      set(layout: { rows: string[][] }): Promise<{ applied: true }>;
+      reset(): Promise<{ applied: true }>;
+    };
+    appearance: {
+      get(): Promise<{ background: string; font: "system" | "serif" | "mono" | "rounded"; icon: string }>;
+      set(options: { background?: string; font?: "system" | "serif" | "mono" | "rounded"; icon?: string }): Promise<{ applied: true }>;
+    };
   };
   readonly storage: {
     get<T = unknown>(key: string): Promise<T | undefined>;
