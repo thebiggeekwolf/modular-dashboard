@@ -57,7 +57,7 @@ public class NativePermissionsPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationMan
 
     private func finishPermissionRequest() {
         guard let call = pendingPermissionCall else { return }
-        let status = locationManager.authorizationStatus
+        let status = self.locationManager.authorizationStatus
         guard status != .notDetermined else { return }
         guard status == .authorizedAlways || status == .authorizedWhenInUse else {
             pendingPermissionCall = nil
