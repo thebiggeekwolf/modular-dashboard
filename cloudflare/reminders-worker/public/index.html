@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#171717">
+  <meta name="description" content="Private reminder manager">
+  <title>Your Reminders</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Your Reminders home"><span class="brand-mark" aria-hidden="true">✓</span><span>YOUR REMINDERS</span></a>
+      <button id="logout-button" class="text-button hidden" type="button">Log out</button>
+    </header>
+
+    <section id="login-view" class="login-card" aria-labelledby="login-title">
+      <div class="eyebrow">PRIVATE DASHBOARD</div>
+      <h1 id="login-title">Welcome back.</h1>
+      <p class="muted">Sign in to view and manage your reminders.</p>
+      <form id="login-form" autocomplete="on">
+        <label for="username">Username</label>
+        <input id="username" name="username" autocomplete="username" required maxlength="120">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+        <button class="primary full-width" type="submit">Sign in</button>
+      </form>
+      <p id="login-message" class="message" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="app-view" class="hidden" aria-labelledby="page-title">
+      <div class="page-heading">
+        <div>
+          <div class="eyebrow">YOUR PERSONAL DASHBOARD</div>
+          <h1 id="page-title">Reminders<span class="period">.</span></h1>
+          <p class="muted">A clear list of what needs your attention.</p>
+        </div>
+        <button id="refresh-button" class="icon-button" type="button" aria-label="Refresh reminders" title="Refresh reminders">↻</button>
+      </div>
+
+      <div id="app-message" class="message" role="status" aria-live="polite"></div>
+
+      <section class="reminders-section" aria-labelledby="reminders-title">
+        <div class="section-heading">
+          <div><div class="eyebrow">YOUR LIST</div><h2 id="reminders-title">Your reminders</h2></div>
+          <span id="reminder-count" class="count-pill">0 active</span>
+        </div>
+        <div id="reminders-list" class="reminders-list"></div>
+        <p id="empty-state" class="empty-state hidden">Nothing here yet. Add your first reminder below.</p>
+      </section>
+
+      <div class="list-actions">
+        <button id="completed-button" class="secondary" type="button">＋ Show completed</button>
+        <button id="manage-toggle" class="text-button" type="button" aria-expanded="false" aria-controls="manage-panel">Manage reminders <span id="manage-chevron" aria-hidden="true">＋</span></button>
+      </div>
+
+      <section id="manage-panel" class="manage-panel hidden" aria-labelledby="manage-title">
+        <div class="section-heading">
+          <div><div class="eyebrow">REMINDER TOOLS</div><h2 id="manage-title">Create or edit</h2></div>
+        </div>
+        <form id="reminder-form">
+          <input id="reminder-id" type="hidden">
+          <label for="reminder-title">Reminder</label>
+          <input id="reminder-title" name="title" required maxlength="180" placeholder="What do you need to remember?">
+          <label for="reminder-date">Due date <span class="optional">(optional)</span></label>
+          <input id="reminder-date" name="dueDate" type="date">
+          <label for="reminder-notes">Notes <span class="optional">(optional)</span></label>
+          <textarea id="reminder-notes" name="notes" rows="3" maxlength="1200" placeholder="Add details…"></textarea>
+          <div class="form-actions">
+            <button id="save-reminder" class="primary" type="submit">Save reminder</button>
+            <button id="cancel-edit" class="secondary hidden" type="button">Cancel edit</button>
+          </div>
+        </form>
+      </section>
+      <footer class="footer"><span id="last-updated">Not refreshed yet</span><span>Refreshes automatically every minute</span></footer>
+    </section>
+  </main>
+</body>
+</html>
