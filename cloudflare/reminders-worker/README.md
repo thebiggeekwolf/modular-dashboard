@@ -11,6 +11,7 @@ This Worker serves a mobile-friendly, password-protected reminder website at `/`
 - Completed reminders can be added to the list without hiding active reminders.
 - Management panel can be shown or hidden.
 - Automatic refresh every 60 seconds.
+- English/Spanish language switch available on both the login and reminders screens; the preference is saved in the browser and defaults to the browser language on first visit. User-facing labels, reminder actions, dates, status messages, and known errors are localized.
 - Responsive layout suitable for Safari on iPhone.
 - Existing `Authorization: Bearer <REMINDERS_API_KEY>` API access remains available to the Android module.
 
